@@ -61,7 +61,7 @@ std::optional<uintptr_t> Scanner::Find(const Pattern& pattern, size_t stride) co
     std::vector<uint8_t> buffer(kChunkSize + overlap);
 
     for (size_t offset = 0; offset < size_;) {
-        size_t want = std::min(kChunkSize + overlap, size_ - offset);
+        size_t want = (std::min)(kChunkSize + overlap, size_ - offset);
         if (want < patternSize) break;
 
         if (!memory_.Read(begin_ + offset, buffer.data(), want)) {
@@ -101,7 +101,7 @@ std::vector<uintptr_t> Scanner::FindAll(const Pattern& pattern, size_t limit,
     std::vector<uint8_t> buffer(kChunkSize + overlap);
 
     for (size_t offset = 0; offset < size_ && results.size() < limit;) {
-        size_t want = std::min(kChunkSize + overlap, size_ - offset);
+        size_t want = (std::min)(kChunkSize + overlap, size_ - offset);
         if (want < patternSize) break;
 
         if (!memory_.Read(begin_ + offset, buffer.data(), want)) {

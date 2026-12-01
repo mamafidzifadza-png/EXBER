@@ -7,7 +7,7 @@ if(NOT WIN32)
     message(FATAL_ERROR "Windows only.")
 endif()
 
-add_compile_definitions(_WIN32_WINNT=0x0A00 WINVER=0x0A00)
+add_compile_definitions(_WIN32_WINNT=0x0A00 WINVER=0x0A00 NOMINMAX)
 
 if(MSVC)
     add_compile_options(/W4 /MP /Ox /GS- /EHsc /wd4100 /wd4201 /wd4996)

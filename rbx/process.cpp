@@ -201,7 +201,7 @@ bool EnableDebugPrivilege() {
     privileges.PrivilegeCount           = 1;
     privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
 
-    if (!LookupPrivilegeValueW(nullptr, SE_DEBUG_NAME, &privileges.Privileges[0].Luid)) {
+    if (!LookupPrivilegeValueW(nullptr, L"SeDebugPrivilege", &privileges.Privileges[0].Luid)) {
         CloseHandle(token);
         return false;
     }
