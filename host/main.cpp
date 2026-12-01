@@ -166,7 +166,6 @@ void FinishAttach(int reqId, bool ok, DWORD pid, const std::string& error) {
     g_attaching = false;
     if (!ok) g_attached = false;
     Reply(reqId, ok, pid, error);
-    if (!ok) PushOutput("error", error);
 }
 
 void StartAttach(int reqId) {
@@ -182,8 +181,6 @@ void StartAttach(int reqId) {
     std::filesystem::path dllPath = g_dllPath;
 
     std::thread([reqId, dllPath]() {
-        PushOutput("info", "Attach: mencari RobloxPlayerBeta.exe...");
-
         DWORD pid = RbxExecutor::ProcessHelper::FindPID(L"RobloxPlayerBeta.exe");
         if (pid == 0) {
             FinishAttach(reqId, false, 0,

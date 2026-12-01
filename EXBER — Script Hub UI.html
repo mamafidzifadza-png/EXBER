@@ -2300,6 +2300,9 @@ button:disabled { cursor: not-allowed; }
     log("info", "EXBER (SynapseZ Mod) v1.0.8 siap.");
 
     if (window.exber) {
+      var demoBadge = document.querySelector(".demo-badge");
+      if (demoBadge) demoBadge.hidden = true;
+
       log("info", "Host desktop aktif. Klik Attach untuk inject payload ke Roblox.");
       window.exber.onOutput(function (msg) {
         var kind = msg.level === "error" ? "error"
