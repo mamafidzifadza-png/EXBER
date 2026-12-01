@@ -61,7 +61,7 @@ uintptr Scanner::ScanModule(const char* pattern, const wchar_t* module) {
 // ─────────────────────────────────────────────────────────────────────────────
 uintptr Scanner::ScanPattern(const char* pattern, uintptr start, uintptr end) {
     std::vector<uint8_t> bytes;
-    std::vector<bool>    mask;
+    std::vector<uint8_t> mask;
     ParsePattern(pattern, bytes, mask);
 
     if (bytes.empty()) return 0;
