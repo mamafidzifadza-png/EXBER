@@ -1,4 +1,5 @@
 #include "luau/offsets.hpp"
+#include <algorithm>
 #include <vector>
 #include <sstream>
 #include <iomanip>
@@ -91,7 +92,7 @@ uintptr Scanner::ScanPattern(const char* pattern, uintptr start, uintptr end) {
         if (readable) {
             uintptr pageEnd = reinterpret_cast<uintptr>(mbi.BaseAddress)
                             + mbi.RegionSize;
-            uintptr scanEnd = min(pageEnd, end) - patLen;
+            uintptr scanEnd = (std::min)(pageEnd, end) - patLen;
 
             for (uintptr cur = addr; cur <= scanEnd; cur++) {
                 if (MatchPattern(reinterpret_cast<const uint8_t*>(cur),
