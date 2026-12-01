@@ -175,7 +175,20 @@ std::wstring Process::Version() const {
         path = info.path;
     }
     if (path.empty()) return {};
-    return FileVersionString(path);
+
+    // Roblox stores the version as "0, 748, 0, 7481526"; normalise separators so
+    // the value matches offsets.json keys.
+    std::wstring raw = FileVersionString(path);
+    std::wstring normalized;
+    normalized.reserve(raw.size());
+    for (wchar_t c : raw) {
+        if (c == L',' || c == L' ' || c == L'\t') {
+            if (!normalized.empty() && normalized.back() != L'.') normalized.push_back(L'.');
+        } else {
+            normalized.push_back(c);
+        }
+    }
+    return normalized;
 }
 
 bool IsElevated() {

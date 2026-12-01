@@ -1,5 +1,7 @@
 #include "rbx/pattern.hpp"
 
+#include <Windows.h>
+
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -16,6 +18,70 @@ int HexNibble(char c) {
 }
 
 constexpr size_t kChunkSize = 1u << 20;   // 1 MiB
+
+// Reads whole regions instead of blind 1 MiB windows: a PE image has gaps that
+// are not readable, and a single failed page would make ReadProcessMemory fail
+// for the entire window.
+std::vector<uintptr_t> ScanRegions(const Memory& memory, uintptr_t begin, size_t size,
+                                   const Pattern& pattern, size_t stride, size_t limit) {
+    std::vector<uintptr_t> results;
+    if (pattern.Empty() || size == 0 || limit == 0) return results;
+
+    HANDLE process = memory.Handle();
+    if (!process) return results;
+    if (stride == 0) stride = 1;
+
+    const size_t    patternSize = pattern.Size();
+    const size_t    overlap     = patternSize - 1;
+    const uintptr_t end         = begin + size;
+
+    std::vector<uint8_t> buffer(kChunkSize + overlap);
+
+    uintptr_t cursor = begin;
+    while (cursor < end && results.size() < limit) {
+        MEMORY_BASIC_INFORMATION info{};
+        if (VirtualQueryEx(process, reinterpret_cast<LPCVOID>(cursor), &info,
+                           sizeof(info)) != sizeof(info)) {
+            break;
+        }
+
+        uintptr_t regionBase = reinterpret_cast<uintptr_t>(info.BaseAddress);
+        uintptr_t regionEnd  = regionBase + info.RegionSize;
+        if (regionEnd <= cursor) break;
+
+        bool readable = info.State == MEM_COMMIT &&
+                        !(info.Protect & PAGE_NOACCESS) &&
+                        !(info.Protect & PAGE_GUARD);
+
+        if (readable) {
+            uintptr_t regionLimit = (std::min)(regionEnd, end);
+            for (uintptr_t chunk = cursor; chunk < regionLimit && results.size() < limit;
+                 chunk += kChunkSize) {
+                size_t want = static_cast<size_t>(regionLimit - chunk);
+                if (want > kChunkSize + overlap) want = kChunkSize + overlap;
+                if (want < patternSize) break;
+
+                if (!memory.Read(chunk, buffer.data(), want)) continue;
+
+                size_t count = want - patternSize + 1;
+                for (size_t i = 0; i < count && results.size() < limit; i += stride) {
+                    bool match = true;
+                    for (size_t j = 0; j < patternSize; ++j) {
+                        if (pattern.mask[j] && buffer[i + j] != pattern.bytes[j]) {
+                            match = false;
+                            break;
+                        }
+                    }
+                    if (match) results.push_back(chunk + i);
+                }
+            }
+        }
+
+        cursor = regionEnd;
+    }
+
+    return results;
+}
 
 } // namespace
 
@@ -52,80 +118,14 @@ std::optional<Pattern> Pattern::Parse(const std::string& text) {
 
 std::optional<uintptr_t> Scanner::Find(const Pattern& pattern, size_t stride) const {
     if (pattern.Empty() || size_ == 0) return std::nullopt;
-    if (stride == 0) stride = 1;
-
-    const size_t patternSize = pattern.Size();
-    if (patternSize > size_) return std::nullopt;
-
-    const size_t overlap = patternSize - 1;
-    std::vector<uint8_t> buffer(kChunkSize + overlap);
-
-    for (size_t offset = 0; offset < size_;) {
-        size_t want = (std::min)(kChunkSize + overlap, size_ - offset);
-        if (want < patternSize) break;
-
-        if (!memory_.Read(begin_ + offset, buffer.data(), want)) {
-            offset += kChunkSize;
-            continue;
-        }
-
-        size_t limit = want - patternSize + 1;
-        for (size_t i = 0; i < limit; i += stride) {
-            bool match = true;
-            for (size_t j = 0; j < patternSize; ++j) {
-                if (pattern.mask[j] && buffer[i + j] != pattern.bytes[j]) {
-                    match = false;
-                    break;
-                }
-            }
-            if (match) return begin_ + offset + i;
-        }
-
-        if (want < kChunkSize + overlap) break;
-        offset += kChunkSize;
-    }
-
-    return std::nullopt;
+    auto results = ScanRegions(memory_, begin_, size_, pattern, stride, 1);
+    if (results.empty()) return std::nullopt;
+    return results.front();
 }
 
 std::vector<uintptr_t> Scanner::FindAll(const Pattern& pattern, size_t limit,
                                         size_t stride) const {
-    std::vector<uintptr_t> results;
-    if (pattern.Empty() || size_ == 0 || limit == 0) return results;
-    if (stride == 0) stride = 1;
-
-    const size_t patternSize = pattern.Size();
-    if (patternSize > size_) return results;
-
-    const size_t overlap = patternSize - 1;
-    std::vector<uint8_t> buffer(kChunkSize + overlap);
-
-    for (size_t offset = 0; offset < size_ && results.size() < limit;) {
-        size_t want = (std::min)(kChunkSize + overlap, size_ - offset);
-        if (want < patternSize) break;
-
-        if (!memory_.Read(begin_ + offset, buffer.data(), want)) {
-            offset += kChunkSize;
-            continue;
-        }
-
-        size_t limitInChunk = want - patternSize + 1;
-        for (size_t i = 0; i < limitInChunk && results.size() < limit; i += stride) {
-            bool match = true;
-            for (size_t j = 0; j < patternSize; ++j) {
-                if (pattern.mask[j] && buffer[i + j] != pattern.bytes[j]) {
-                    match = false;
-                    break;
-                }
-            }
-            if (match) results.push_back(begin_ + offset + i);
-        }
-
-        if (want < kChunkSize + overlap) break;
-        offset += kChunkSize;
-    }
-
-    return results;
+    return ScanRegions(memory_, begin_, size_, pattern, stride, limit);
 }
 
 std::optional<uintptr_t> Scanner::ResolveRip(uintptr_t instr, size_t dispOffset,

@@ -46,6 +46,7 @@ public:
                       DWORD* oldProtect = nullptr) const;
 
     bool IsValid() const { return process_ != nullptr; }
+    HANDLE Handle() const { return process_; }
 
 private:
     HANDLE process_ = nullptr;
