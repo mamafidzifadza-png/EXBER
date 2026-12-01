@@ -55,8 +55,10 @@ void BootThread() {
 
     // Step 4: Init function pointers
     if (offsetsOk) {
-        Luau::g_lua.Init(Luau::g_offsets);
-        Log("Luau function pointers OK", "ok");
+        bool luaOk = Luau::g_lua.Init(Luau::g_offsets);
+        Log(luaOk ? "Luau function pointers OK" : "Luau function pointers parsial",
+            luaOk ? "ok" : "warn");
+        offsetsOk = luaOk;
     }
 
     // Step 5: Scheduler hook
@@ -75,7 +77,7 @@ void BootThread() {
     Log("Luau state ready!", "ok");
 
     // Step 7: Register UNC
-    lua_State* L = Luau::Executor::s_L;
+    Luau::lua_State* L = Luau::Executor::State();
     if (L) {
         UNC::Registry::RegisterAll(L);
         Log("UNC 100% — 78 functions terdaftar", "ok");

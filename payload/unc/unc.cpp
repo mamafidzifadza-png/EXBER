@@ -1,13 +1,18 @@
-#include "unc.hpp"
+#include "unc/unc.hpp"
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <array>
+#include <stdexcept>
 #include <Windows.h>
 #include <wininet.h>
 #pragma comment(lib, "wininet.lib")
 
 namespace fs = std::filesystem;
+
+// Definitions below are qualified (UNC::Env::...) and sit at global scope, so
+// the Luau names must be visible here too, not only inside namespace UNC.
+using namespace Luau;
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  Luau internal structs kita perlu akses untuk UNC
@@ -1036,6 +1041,7 @@ void UNC::Drawing::RegisterDrawingLib(lua_State* L) {
 // ─────────────────────────────────────────────────────────────────────────────
 void UNC::Registry::Reg(lua_State* L, const char* name, lua_CFunction fn,
                          std::initializer_list<const char*> aliases) {
+    if (!g_lua.pushcclosure || !g_lua.setfield) return;
     lua_pushcfunction(L, fn, name);
     g_lua.setfield(L, LUA_GLOBALSINDEX, name);
     for (auto alias : aliases) {

@@ -86,6 +86,14 @@ struct LuauFunctions {
     fn_luaL_unref       unref;
 
     bool Init(const ScannedOffsets& off);
+
+    // Every pointer Execute/RegisterAll touches must be present before use.
+    bool CanExecute() const {
+        return pcall && getfield && setfield && pushvalue && type && gettop &&
+               settop && rawgeti && rawseti && createtable && pushcclosure &&
+               tolstring && loadbuffer;
+    }
+    bool CanRegister() const { return pushcclosure && setfield; }
 };
 
 extern LuauFunctions g_lua;
@@ -180,8 +188,11 @@ public:
     static void SetOutputCallback(OutputCallback cb);
 
     static bool IsReady() { return s_ready; }
+    static lua_State* State() { return s_L; }
 
 private:
+    friend class SchedulerHook;
+
     static lua_State*      s_L;        // Main executor lua_State
     static bool            s_ready;
     static OutputCallback  s_outputCb;

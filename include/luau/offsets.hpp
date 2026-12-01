@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <string>
 #include <optional>
+#include <vector>
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  Luau VM Offsets
@@ -15,7 +16,7 @@
 namespace Luau {
 
 // ── Tipe dasar Luau ───────────────────────────────────────────────────────────
-using lua_State   = struct lua_State;   // forward decl
+struct lua_State;                       // forward decl
 using lua_CFunction = int(*)(lua_State*);
 using uintptr     = uintptr_t;
 
@@ -76,6 +77,7 @@ struct ScannedOffsets {
     uintptr lua_resume;
     uintptr lua_yield;
     uintptr luaL_newmetatable;
+    uintptr luaL_loadbuffer;
     uintptr luaL_ref;
     uintptr luaL_unref;
 

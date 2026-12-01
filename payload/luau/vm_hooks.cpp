@@ -1,4 +1,4 @@
-#include "vm_hooks.hpp"
+#include "luau/vm_hooks.hpp"
 #include <queue>
 #include <mutex>
 #include <sstream>
@@ -21,15 +21,25 @@ Executor::OutputCallback Executor::s_outputCb;
 //  LuauFunctions::Init — cast semua offset ke function pointer
 // ─────────────────────────────────────────────────────────────────────────────
 bool LuauFunctions::Init(const ScannedOffsets& off) {
-    // Macro helper untuk cast offset ke fn pointer
+    // Bind only what the scanner found; CanExecute() decides whether it is
+    // enough to run a script.
 #define BIND(member, offset) \
-    if (!(off.offset)) { return false; } \
-    member = reinterpret_cast<decltype(member)>(off.offset)
+    if (off.offset) member = reinterpret_cast<decltype(member)>(off.offset)
 
+    BIND(new_state,    lua_newstate);
+    BIND(close,        lua_close);
     BIND(pcall,        lua_pcall);
     BIND(getfield,     lua_getfield);
     BIND(setfield,     lua_setfield);
     BIND(pushvalue,    lua_pushvalue);
+    BIND(pushstring,   lua_pushstring);
+    BIND(pushnumber,   lua_pushnumber);
+    BIND(pushboolean,  lua_pushboolean);
+    BIND(pushnil,      lua_pushnil);
+    BIND(pushcclosure, lua_pushcclosure);
+    BIND(tolstring,    lua_tolstring);
+    BIND(tonumber,     lua_tonumber);
+    BIND(toboolean,    lua_toboolean);
     BIND(type,         lua_type);
     BIND(gettop,       lua_gettop);
     BIND(settop,       lua_settop);
@@ -38,15 +48,13 @@ bool LuauFunctions::Init(const ScannedOffsets& off) {
     BIND(createtable,  lua_createtable);
     BIND(newthread,    lua_newthread);
     BIND(resume,       lua_resume);
+    BIND(loadbuffer,   luaL_loadbuffer);
     BIND(ref,          luaL_ref);
     BIND(unref,        luaL_unref);
 
 #undef BIND
 
-    // Opsional (tolstring, pushstring, dll — scan terpisah jika perlu)
-    // ...
-
-    return true;
+    return CanExecute();
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -89,7 +97,7 @@ lua_State* SchedulerHook::GetRobloxState() {
 //  lalu escalate identity-nya ke level 8
 // ─────────────────────────────────────────────────────────────────────────────
 lua_State* SchedulerHook::SpawnExecutorThread(lua_State* robloxState) {
-    if (!robloxState || !g_lua.newthread) return nullptr;
+    if (!robloxState || !g_lua.newthread || !g_lua.ref) return nullptr;
 
     // Buat coroutine baru sebagai child state
     lua_State* execL = g_lua.newthread(robloxState);
@@ -121,7 +129,7 @@ void __fastcall SchedulerHook::HookedStep(void* scheduler, void* jobs) {
             s_execState = SpawnExecutorThread(robloxL);
             if (s_execState) {
                 Executor::s_L    = s_execState;
-                Executor::s_ready = true;
+                Executor::s_ready = g_lua.CanExecute();
             }
         }
         return;
@@ -158,7 +166,7 @@ bool SchedulerHook::Install() {
                     if (robloxL) {
                         s_execState       = SpawnExecutorThread(robloxL);
                         Executor::s_L     = s_execState;
-                        Executor::s_ready = s_execState != nullptr;
+                        Executor::s_ready = s_execState && g_lua.CanExecute();
                     }
                 }
 
@@ -217,6 +225,7 @@ void SchedulerHook::Uninstall() {
 //  Executor::Hook_print — intercept print() agar output dikirim ke UI
 // ─────────────────────────────────────────────────────────────────────────────
 int Executor::Hook_print(lua_State* L) {
+    if (!g_lua.tolstring) return 0;
     int n = g_lua.gettop(L);
     std::ostringstream oss;
 
@@ -235,6 +244,7 @@ int Executor::Hook_print(lua_State* L) {
 }
 
 int Executor::Hook_warn(lua_State* L) {
+    if (!g_lua.tolstring) return 0;
     int n = g_lua.gettop(L);
     std::ostringstream oss;
     oss << "[warn] ";
@@ -291,6 +301,8 @@ bool Executor::LoadScript(lua_State* L, const std::string& source,
 ExecResult Executor::Execute(const std::string& script) {
     if (!s_L || !s_ready)
         return { false, "Executor belum siap — tunggu inject selesai" };
+    if (!g_lua.CanExecute())
+        return { false, "Luau binding belum lengkap — offset scan parsial" };
 
     lua_State* L = s_L;
     int top = g_lua.gettop(L);

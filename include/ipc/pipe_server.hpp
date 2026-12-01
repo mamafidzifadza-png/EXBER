@@ -6,6 +6,9 @@
 #include <atomic>
 #include <vector>
 #include <mutex>
+#include <memory>
+#include <cstdint>
+#include <cstdio>
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  IPC via Named Pipes

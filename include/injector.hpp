@@ -5,6 +5,7 @@
 #include <vector>
 #include <filesystem>
 #include <functional>
+#include <cwchar>
 
 namespace RbxExecutor {
 

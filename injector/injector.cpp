@@ -4,6 +4,7 @@
 #include <random>
 #include <thread>
 #include <chrono>
+#include <cstddef>
 
 namespace RbxExecutor {
 
@@ -30,8 +31,14 @@ InjectResult Injector::Inject(DWORD pid, const std::filesystem::path& dllPath) {
     f.seekg(0);
     f.read(reinterpret_cast<char*>(buf.data()), buf.size());
 
-    if (m_cfg.method == InjectionMethod::LoadLibrary)
-        return InjectLoadLibrary(ProcessHelper::OpenTarget(pid), dllPath);
+    if (m_cfg.method == InjectionMethod::LoadLibrary) {
+        HANDLE hProc = ProcessHelper::OpenTarget(pid);
+        if (!hProc)
+            return { false, GetLastError(), "Gagal buka proses. Jalankan sebagai Administrator?" };
+        InjectResult result = InjectLoadLibrary(hProc, dllPath);
+        CloseHandle(hProc);
+        return result;
+    }
 
     return Inject(pid, buf);
 }
@@ -52,12 +59,16 @@ InjectResult Injector::Inject(DWORD pid, const std::vector<BYTE>& dllBytes) {
     }
 
     // Validasi PE signature
-    if (dllBytes.size() < sizeof(IMAGE_DOS_HEADER))
+    if (dllBytes.size() < sizeof(IMAGE_DOS_HEADER)) {
+        CloseHandle(hProc);
         return { false, 0, "DLL bytes terlalu kecil / corrupt." };
+    }
 
     auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(dllBytes.data());
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE)
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) {
+        CloseHandle(hProc);
         return { false, 0, "Bukan PE image yang valid (bad MZ signature)." };
+    }
 
     InjectResult result;
     switch (m_cfg.method) {
@@ -104,8 +115,11 @@ InjectResult Injector::InjectLoadLibrary(HANDLE hProc,
                                          const std::filesystem::path& dllPath) {
     Log("[*] Mode: LoadLibrary injection");
 
-    std::string pathStr = dllPath.string();
-    SIZE_T pathSize = pathStr.size() + 1;
+    if (!hProc)
+        return { false, ERROR_INVALID_HANDLE, "Handle proses target tidak valid." };
+
+    std::wstring pathStr = dllPath.wstring();
+    SIZE_T pathSize = (pathStr.size() + 1) * sizeof(wchar_t);
 
     // Alokasi memori untuk path DLL di proses target
     LPVOID remotePath = VirtualAllocEx(hProc, nullptr, pathSize,
@@ -119,8 +133,8 @@ InjectResult Injector::InjectLoadLibrary(HANDLE hProc,
         return { false, GetLastError(), "WriteProcessMemory gagal." };
     }
 
-    // Ambil address LoadLibraryA dari kernel32 lokal (sama di semua proses)
-    FARPROC pLoadLib = GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "LoadLibraryA");
+    // Ambil address LoadLibraryW dari kernel32 lokal (sama di semua proses)
+    FARPROC pLoadLib = GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "LoadLibraryW");
 
     // Buat remote thread yang memanggil LoadLibraryA(path)
     HANDLE hThread = CreateRemoteThread(hProc, nullptr, 0,
@@ -140,7 +154,7 @@ InjectResult Injector::InjectLoadLibrary(HANDLE hProc,
     VirtualFreeEx(hProc, remotePath, 0, MEM_RELEASE);
 
     if (exitCode == 0)
-        return { false, 0, "LoadLibraryA return NULL — DLL gagal load di proses target." };
+        return { false, 0, "LoadLibraryW return NULL — DLL gagal load di proses target." };
 
     Log("[+] LoadLibrary injection berhasil. HMODULE = 0x" +
         [exitCode]{ char buf[20]; sprintf_s(buf, "%X", exitCode); return std::string(buf); }());
@@ -221,7 +235,8 @@ InjectResult Injector::InjectManualMap(HANDLE hProc, const std::vector<BYTE>& dl
     ld.fnGetProcAddress= GetProcAddress;
     ld.fnVirtualAlloc  = VirtualAlloc;
     ld.fnVirtualFree   = VirtualFree;
-    ld.fnRtlZeroMemory = RtlZeroMemory;
+    ld.fnRtlZeroMemory = reinterpret_cast<decltype(ld.fnRtlZeroMemory)>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlZeroMemory"));
     ld.imageBase       = remoteBase;
     ld.flags           = (m_cfg.callDllMain ? 0x1 : 0) | 0x2; // callDllMain + TLS
     ld.status          = LOADER_PENDING;
@@ -244,9 +259,9 @@ InjectResult Injector::InjectManualMap(HANDLE hProc, const std::vector<BYTE>& dl
     // Tunggu dan polling status
     DWORD waited = 0;
     DWORD status = LOADER_PENDING;
+    BYTE* remoteStatus = remoteData + offsetof(LoaderData, status);
     while (waited < m_cfg.timeout) {
-        ReadProcessMemory(hProc, &reinterpret_cast<LoaderData*>(remoteData)->status,
-                          &status, sizeof(status), nullptr);
+        ReadProcessMemory(hProc, remoteStatus, &status, sizeof(status), nullptr);
         if (status != LOADER_PENDING) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         waited += 50;

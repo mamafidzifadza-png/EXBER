@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 #include <unordered_map>
+#include <initializer_list>
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  UNC — Unified Naming Convention
