@@ -515,8 +515,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
         case WM_GETMINMAXINFO: {
             auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
-            info->ptMinTrackSize.x = 720;
-            info->ptMinTrackSize.y = 560;
+            info->ptMinTrackSize.x = 640;
+            info->ptMinTrackSize.y = 520;
             return 0;
         }
 
@@ -615,7 +615,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     const int workWidth  = workArea.right - workArea.left;
     const int workHeight = workArea.bottom - workArea.top;
 
-    int side = (std::min)(900, (std::min)(workWidth - 80, workHeight - 80));
+    int side = (std::min)(900, (std::min)(workWidth - 60, workHeight - 60));
     if (side < 640) side = 640;
 
     RECT frame{ 0, 0, side, side };
