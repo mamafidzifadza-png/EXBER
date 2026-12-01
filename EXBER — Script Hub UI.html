@@ -1,0 +1,2160 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EXBER (SynapseZ Mod) - v1.0.8</title>
+<meta name="description" content="EXBER (SynapseZ Mod)">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css">
+<style>
+/* Tokens measured from the Synapse Z window reference: flat grey chrome, #2d2d2d editor, no accent colour. */
+:root {
+  --chrome:      #3d3d3d;
+  --chrome-2:    #333333;
+  --chrome-3:    #4a4a4a;
+  --editor:      #2d2d2d;
+  --console-bg:  #282828;
+  --line:        #4a4a4a;
+  --line-soft:   #2b2b2b;
+  --text:        #e0e0e0;
+  --text-dim:    #b9b9b9;
+  --text-mute:   #a9a9a9;
+  --focus:       #4d9bff;
+  --ok:          #5fbf6a;
+  --warn:        #d9a13a;
+  --err:         #e06161;
+  --ui:          "Segoe UI", system-ui, -apple-system, sans-serif;
+  --code:        Consolas, "Cascadia Mono", "Courier New", monospace;
+  --code-size:   13px;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+html, body {
+  height: 100%;
+  margin: 0;
+  background: #1b1b1b;
+  color: var(--text);
+  font-family: var(--ui);
+  font-size: 13px;
+  overflow: hidden;
+}
+
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+
+:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+
+/* ---------------------------------------------------------------- shell */
+
+#desktop {
+  position: relative;
+  height: 100%;
+  display: grid;
+  place-items: center;
+}
+
+#window {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--editor);
+}
+
+#window.is-restored {
+  width: min(1180px, calc(100vw - 40px));
+  height: min(720px, calc(100vh - 40px));
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.65);
+}
+
+/* ------------------------------------------------------------- titlebar */
+
+#titlebar {
+  position: relative;
+  flex: none;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--line-soft);
+  user-select: none;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  flex: none;
+}
+.brand svg { width: 20px; height: 20px; display: block; }
+
+.window-title {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #ededed;
+  pointer-events: none;
+  letter-spacing: 0.1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 150px;
+}
+
+.status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  padding: 0 10px;
+  font-size: 11.5px;
+  color: var(--text-mute);
+  white-space: nowrap;
+}
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #6d6d6d;
+  flex: none;
+}
+.dot.on { background: var(--ok); }
+
+.win-controls { display: flex; flex: none; margin-left: 2px; }
+.winbtn {
+  width: 46px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  border: 0;
+  color: #dcdcdc;
+  padding: 0;
+}
+.winbtn:hover { background: var(--chrome-3); }
+.winbtn:active { background: #545454; }
+.winbtn.close:hover { background: #c42b1c; color: #fff; }
+.winbtn svg { width: 10px; height: 10px; }
+
+/* ----------------------------------------------------------------- tabs */
+
+#tabbar {
+  flex: none;
+  height: 28px;
+  display: flex;
+  align-items: stretch;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--line-soft);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+#tabbar::-webkit-scrollbar { height: 0; }
+
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  max-width: 220px;
+  padding: 0 10px 0 12px;
+  background: transparent;
+  border: 0;
+  border-right: 1px solid #474747;
+  color: #b9b9b9;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.tab:hover { background: #454545; color: #e5e5e5; }
+.tab[aria-selected="true"] { background: var(--chrome-3); color: #f0f0f0; }
+.tab-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tab-x {
+  width: 16px;
+  height: 16px;
+  display: grid;
+  place-items: center;
+  border-radius: 2px;
+  font-size: 10px;
+  color: #a8a8a8;
+  flex: none;
+}
+.tab:hover .tab-x { color: #d0d0d0; }
+.tab-x:hover { background: #5a5a5a; color: #fff; }
+
+.tab-add {
+  flex: none;
+  width: 30px;
+  border: 0;
+  border-right: 1px solid #474747;
+  background: transparent;
+  color: #c4c4c4;
+  font-size: 15px;
+  line-height: 1;
+}
+.tab-add:hover { background: var(--chrome-3); color: #fff; }
+
+/* ---------------------------------------------------------------- body */
+
+#body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+#workarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+#editor-host {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  background: var(--editor);
+  overflow: hidden;
+}
+
+#fallback-editor {
+  width: 100%;
+  height: 100%;
+  display: block;
+  resize: none;
+  border: 0;
+  outline: none;
+  background: var(--editor);
+  color: #d4d4d4;
+  font-family: var(--code);
+  font-size: var(--code-size);
+  line-height: 1.5;
+  padding: 6px 10px;
+  tab-size: 4;
+  white-space: pre;
+  overflow: auto;
+}
+
+/* CodeMirror skinned to match the reference editor */
+.CodeMirror {
+  height: 100% !important;
+  background: var(--editor) !important;
+  color: #d4d4d4 !important;
+  font-family: var(--code) !important;
+  font-size: var(--code-size) !important;
+  line-height: 1.5 !important;
+}
+.CodeMirror-scroll { padding-bottom: 48px; }
+.CodeMirror-gutters {
+  background: var(--editor) !important;
+  border-right: 1px solid #3f3f3f !important;
+  min-width: 46px;
+}
+.CodeMirror-linenumber {
+  color: #7a7a7a !important;
+  font-size: 12px;
+  padding: 0 8px 0 0 !important;
+}
+.CodeMirror-lines { padding: 6px 0; }
+.CodeMirror pre.CodeMirror-line { padding: 0 8px; }
+.CodeMirror-cursor { border-left: 2px solid #aeafad !important; }
+.CodeMirror-selected { background: #3f3f46 !important; }
+.CodeMirror-focused .CodeMirror-selected { background: #264f78 !important; }
+.CodeMirror-matchingbracket {
+  background: #3a3d41 !important;
+  color: #e0e0e0 !important;
+  outline: 1px solid #6b6b6b;
+}
+.CodeMirror-activeline-background { background: #313131; }
+
+.cm-s-exber .cm-keyword   { color: #569cd6; }
+.cm-s-exber .cm-atom      { color: #569cd6; }
+.cm-s-exber .cm-number    { color: #b5cea8; }
+.cm-s-exber .cm-def       { color: #dcdcaa; }
+.cm-s-exber .cm-variable  { color: #9cdcfe; }
+.cm-s-exber .cm-variable-2{ color: #9cdcfe; }
+.cm-s-exber .cm-property  { color: #dcdcaa; }
+.cm-s-exber .cm-operator  { color: #d4d4d4; }
+.cm-s-exber .cm-comment   { color: #7b7b7b; font-style: italic; }
+.cm-s-exber .cm-string    { color: #8fbf7f; }
+.cm-s-exber .cm-string-2  { color: #8fbf7f; }
+.cm-s-exber .cm-builtin   { color: #4fc1ff; }
+.cm-s-exber .cm-meta      { color: #9cdcfe; }
+.cm-s-exber .cm-tag       { color: #569cd6; }
+.cm-s-exber .cm-attribute { color: #9cdcfe; }
+.cm-s-exber .cm-bracket   { color: #d4d4d4; }
+
+/* Dark scrollbars everywhere the app draws its own surface */
+.CodeMirror-vscrollbar::-webkit-scrollbar,
+.CodeMirror-hscrollbar::-webkit-scrollbar,
+.dialog-body::-webkit-scrollbar,
+#console-out::-webkit-scrollbar,
+#fallback-editor::-webkit-scrollbar { width: 10px; height: 10px; }
+.CodeMirror-vscrollbar::-webkit-scrollbar-track,
+.CodeMirror-hscrollbar::-webkit-scrollbar-track,
+.dialog-body::-webkit-scrollbar-track,
+#console-out::-webkit-scrollbar-track,
+#fallback-editor::-webkit-scrollbar-track { background: #2f2f2f; }
+.CodeMirror-vscrollbar::-webkit-scrollbar-thumb,
+.CodeMirror-hscrollbar::-webkit-scrollbar-thumb,
+.dialog-body::-webkit-scrollbar-thumb,
+#console-out::-webkit-scrollbar-thumb,
+#fallback-editor::-webkit-scrollbar-thumb { background: #565656; border: 2px solid #2f2f2f; }
+
+/* --------------------------------------------------------------- files */
+
+#files {
+  flex: none;
+  width: 140px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--chrome);
+  border-left: 1px solid var(--line-soft);
+}
+
+.files-head {
+  flex: none;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 8px;
+  border-bottom: 1px solid #474747;
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-mute);
+}
+.files-count { font-family: var(--code); letter-spacing: 0; }
+
+.files-list { flex: 1; overflow: auto; padding: 4px 0; }
+.files-list::-webkit-scrollbar { width: 10px; }
+.files-list::-webkit-scrollbar-thumb { background: #5a5a5a; border: 3px solid var(--chrome); }
+
+.file-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 3px 8px;
+  background: none;
+  border: 0;
+  color: #dcdcdc;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.file-item:hover { background: var(--chrome-3); }
+.file-item.active { background: var(--chrome-3); }
+
+.files-empty {
+  padding: 10px 8px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-mute);
+}
+
+/* ------------------------------------------------------------- console */
+
+#console {
+  flex: none;
+  height: 150px;
+  display: flex;
+  flex-direction: column;
+  background: var(--console-bg);
+  border-top: 1px solid var(--line);
+}
+
+.console-head {
+  flex: none;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  background: var(--chrome);
+  border-bottom: 1px solid #474747;
+  font-size: 11px;
+  color: #c8c8c8;
+}
+.console-title { font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+
+.demo-badge {
+  font-size: 10px;
+  line-height: 1;
+  padding: 3px 5px;
+  border: 1px solid #5b5b5b;
+  border-radius: 2px;
+  color: #c9c9c9;
+  background: #343434;
+  cursor: help;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.console-meta {
+  margin-left: auto;
+  font-family: var(--code);
+  font-size: 11.5px;
+  color: var(--text-mute);
+}
+
+.console-clear {
+  height: 18px;
+  padding: 0 6px;
+  background: #454545;
+  border: 1px solid #5a5a5a;
+  border-radius: 2px;
+  color: #d0d0d0;
+  font-size: 10.5px;
+}
+.console-clear:hover { background: #545454; }
+
+#console-out {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 6px 8px;
+  font-family: var(--code);
+  font-size: 12px;
+  line-height: 1.55;
+}
+#console-out::-webkit-scrollbar { width: 10px; }
+#console-out::-webkit-scrollbar-thumb { background: #555; border: 3px solid var(--console-bg); }
+
+.log-line { display: flex; gap: 8px; }
+.log-time { color: #909090; flex: none; }
+.log-tag {
+  flex: none;
+  width: 34px;
+  text-transform: uppercase;
+  font-size: 10.5px;
+  line-height: 1.75;
+  color: #969696;
+}
+.log-msg { white-space: pre-wrap; overflow-wrap: anywhere; }
+.log-line.ok   .log-tag { color: var(--ok); }
+.log-line.warn .log-tag { color: var(--warn); }
+.log-line.err  .log-tag { color: var(--err); }
+.log-line.warn .log-msg { color: #e2c48d; }
+.log-line.err  .log-msg { color: #eda2a2; }
+
+/* ---------------------------------------------------------- action bar */
+
+#actionbar {
+  flex: none;
+  height: 46px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px;
+  background: var(--chrome-2);
+  border-top: 1px solid var(--line-soft);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+#actionbar::-webkit-scrollbar { height: 0; }
+
+.act {
+  flex: none;
+  height: 34px;
+  padding: 0 18px;
+  background: var(--chrome);
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  color: #e2e2e2;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.act:hover { background: var(--chrome-3); }
+.act:active { background: #454545; }
+.act:disabled { background: #383838; color: #7e7e7e; border-color: #464646; }
+.act[aria-pressed="true"] { background: #454545; border-color: #5c5c5c; }
+
+.act--attach { display: inline-flex; align-items: center; gap: 7px; }
+.act--attach .dot { background: #7a7a7a; }
+
+.spacer { flex: 1; min-width: 8px; }
+
+.files-toggle { display: none; }
+
+/* --------------------------------------------------------------- toast */
+
+#toast {
+  position: fixed;
+  left: 50%;
+  bottom: 58px;
+  transform: translate(-50%, 6px);
+  padding: 7px 14px;
+  background: #464646;
+  border: 1px solid #5c5c5c;
+  border-radius: 2px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  font-size: 12px;
+  color: #ededed;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+  z-index: 80;
+  max-width: calc(100vw - 32px);
+  text-align: center;
+}
+#toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+/* ------------------------------------------------------------- dialogs */
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(760px, 100%);
+  max-height: min(640px, 88vh);
+  background: var(--chrome);
+  border: 1px solid #575757;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+}
+
+.dialog--sm { width: min(420px, 100%); }
+
+.dialog-bar {
+  flex: none;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px 0 10px;
+  background: #454545;
+  border-bottom: 1px solid var(--line-soft);
+}
+.dialog-title { font-size: 12.5px; font-weight: 600; color: #ededed; }
+.dialog-x {
+  margin-left: auto;
+  width: 28px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  border: 0;
+  color: #d0d0d0;
+  font-size: 12px;
+}
+.dialog-x:hover { background: #c42b1c; color: #fff; }
+
+.dialog-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px;
+  background: var(--chrome);
+}
+
+.dialog-foot {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--chrome-2);
+  border-top: 1px solid #474747;
+}
+
+.dialog-text { margin: 0; font-size: 12.5px; line-height: 1.6; color: #d6d6d6; }
+
+/* options */
+
+.form-grid {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 12px 18px;
+  align-items: center;
+}
+.form-grid label { font-size: 12.5px; color: #dcdcdc; }
+.form-hint { display: block; margin-top: 2px; font-size: 11px; color: var(--text-mute); }
+
+.field {
+  height: 28px;
+  min-width: 120px;
+  padding: 0 6px;
+  background: #333;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  color: #e4e4e4;
+  font-size: 12px;
+}
+.field:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
+
+.check {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: #4d9bff;
+}
+
+.section-divider {
+  grid-column: 1 / -1;
+  height: 1px;
+  background: #4a4a4a;
+  margin: 6px 0 2px;
+}
+
+.danger-btn {
+  height: 30px;
+  padding: 0 14px;
+  background: #6a2b2b;
+  border: 1px solid #8a3a3a;
+  border-radius: 2px;
+  color: #f2dede;
+  font-size: 12.5px;
+}
+.danger-btn:hover { background: #7d3232; }
+
+/* script hub */
+
+.hub-tools { display: flex; gap: 8px; margin-bottom: 10px; }
+
+.hub-search {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  background: #333;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  color: #e4e4e4;
+  font-size: 12.5px;
+}
+.hub-search::placeholder { color: #9a9a9a; }
+
+.hub-cats { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+
+.chip {
+  height: 24px;
+  padding: 0 10px;
+  background: #383838;
+  border: 1px solid #4d4d4d;
+  border-radius: 2px;
+  color: #c9c9c9;
+  font-size: 11.5px;
+}
+.chip:hover { background: #454545; }
+.chip[aria-pressed="true"] { background: #4f4f4f; border-color: #6a6a6a; color: #fff; }
+
+.hub-list { border-top: 1px solid #4a4a4a; }
+
+.hub-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 2px;
+  border-bottom: 1px solid #474747;
+}
+.hub-row__main { flex: 1; min-width: 0; }
+.hub-row__name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #ececec;
+}
+.hub-row__cat {
+  padding: 1px 5px;
+  border: 1px solid #575757;
+  border-radius: 2px;
+  font-size: 10px;
+  font-weight: 400;
+  color: #b5b5b5;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.hub-row__desc {
+  font-size: 11.5px;
+  color: var(--text-mute);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hub-row__acts { display: flex; gap: 6px; flex: none; }
+.hub-row__acts .act { height: 26px; padding: 0 10px; font-size: 12px; }
+
+.hub-empty {
+  padding: 22px 10px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-mute);
+}
+.hub-count { margin-top: 10px; font-size: 11px; color: var(--text-mute); font-family: var(--code); }
+
+/* ------------------------------------------------------ dock / launcher */
+
+#dock {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  background: var(--chrome);
+  border-top: 1px solid var(--line-soft);
+  font-size: 12px;
+  color: #d8d8d8;
+}
+#dock .dot { background: var(--ok); }
+.dock-open {
+  margin-left: auto;
+  height: 24px;
+  padding: 0 12px;
+  background: var(--chrome-3);
+  border: 1px solid #5c5c5c;
+  border-radius: 2px;
+  color: #ededed;
+  font-size: 12px;
+}
+
+#launcher { padding: 16px; }
+.launcher-card {
+  width: min(360px, 100%);
+  padding: 26px 24px;
+  background: var(--chrome);
+  border: 1px solid #575757;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+  text-align: center;
+}
+.launcher-card svg { width: 34px; height: 34px; }
+.launcher-card h1 { margin: 10px 0 4px; font-size: 15px; font-weight: 600; }
+.launcher-card p { margin: 0 0 18px; font-size: 12px; color: var(--text-mute); }
+
+/* ------------------------------------------------------------ responsive */
+
+@media (max-width: 820px) {
+  #files {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 200px;
+    z-index: 20;
+    transform: translateX(100%);
+    transition: transform 0.15s ease;
+    box-shadow: -10px 0 28px rgba(0, 0, 0, 0.45);
+  }
+  #files.open { transform: translateX(0); }
+  .files-toggle { display: inline-block; }
+  #console { height: 44vh; }
+  .act { padding: 0 13px; }
+}
+
+/* The single row of buttons runs out of room before 860px; wrap instead of hiding actions off the edge. */
+@media (max-width: 860px) {
+  #actionbar {
+    height: auto;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px;
+    overflow: visible;
+  }
+  .act {
+    flex: 1 1 auto;
+    min-width: calc(33.333% - 6px);
+    height: 40px;
+    padding: 0 8px;
+    font-size: 12px;
+  }
+  .spacer { display: none; }
+
+  /* Primary actions lead instead of sitting at the end of the flow. */
+  #btn-execute   { order: 1; }
+  #btn-attach    { order: 2; }
+  #btn-hub       { order: 3; }
+  #btn-console   { order: 4; }
+  #btn-files     { order: 5; }
+  #btn-clear     { order: 6; }
+  #btn-open      { order: 7; }
+  #btn-exec-file { order: 8; }
+  #btn-save      { order: 9; }
+  #btn-options   { order: 10; }
+}
+
+@media (max-width: 620px) {
+  /* The centred absolute title collides with the controls here, so let it flow instead. */
+  .window-title {
+    position: static;
+    inset: auto;
+    flex: 1 1 auto;
+    min-width: 0;
+    justify-content: flex-start;
+    padding: 0 8px;
+    font-size: 12px;
+  }
+  .status { display: none; }
+  .brand { padding: 0 4px; }
+  .winbtn { width: 40px; }
+  /* Status is hidden here, so the controls take over the right alignment. */
+  .win-controls { margin-left: auto; }
+
+  .act { height: 44px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}
+</style>
+</head>
+<body>
+
+<div id="desktop">
+
+  <div id="window" role="application" aria-label="EXBER editor">
+
+    <header id="titlebar">
+      <div class="brand" aria-hidden="true">
+        <svg viewBox="0 0 24 24">
+          <defs>
+            <linearGradient id="markGrad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#f0abfc"/>
+              <stop offset="1" stop-color="#7c3aed"/>
+            </linearGradient>
+          </defs>
+          <path d="M5 3h14v3.6H9v3.5h8.4v3.6H9v3.7h10V21H5z" fill="url(#markGrad)"/>
+        </svg>
+      </div>
+
+      <div class="window-title" id="window-title">EXBER (SynapseZ Mod) - v1.0.8</div>
+
+      <div class="status">
+        <span class="dot" id="status-dot"></span>
+        <span id="status-text">Tidak terhubung</span>
+      </div>
+
+      <div class="win-controls">
+        <button type="button" class="winbtn" id="btn-min" aria-label="Minimalkan jendela" title="Minimalkan">
+          <svg viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M2 7h6" stroke="currentColor" stroke-width="1"/></svg>
+        </button>
+        <button type="button" class="winbtn" id="btn-max" aria-label="Kembalikan ukuran jendela" title="Maksimalkan atau kembalikan">
+          <svg id="ico-max" viewBox="0 0 10 10" fill="none" aria-hidden="true"><rect x="2.5" y="2.5" width="5" height="5" stroke="currentColor" stroke-width="1"/></svg>
+          <svg id="ico-restore" viewBox="0 0 10 10" fill="none" aria-hidden="true" hidden><path d="M3 3h4v4" stroke="currentColor" stroke-width="1"/><path d="M5.5 5.5H2v3h3v-3z" stroke="currentColor" stroke-width="1"/></svg>
+        </button>
+        <button type="button" class="winbtn close" id="btn-close" aria-label="Tutup jendela" title="Tutup">
+          <svg viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M2.5 2.5l5 5m0-5l-5 5" stroke="currentColor" stroke-width="1"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div id="tabbar" role="tablist" aria-label="Tab script">
+      <button type="button" class="tab-add" id="btn-add-tab" aria-label="Tab baru" title="Tab baru (Ctrl+T)">+</button>
+    </div>
+
+    <div id="body">
+      <div id="workarea">
+        <div id="editor-host" role="tabpanel" aria-label="Editor script Luau">
+          <textarea id="fallback-editor" aria-label="Editor script Luau" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+        </div>
+      </div>
+
+      <aside id="files" aria-label="Daftar script tersimpan">
+        <div class="files-head">
+          <span>Scripts</span>
+          <span class="files-count" id="files-count">0</span>
+        </div>
+        <div class="files-list" id="files-list"></div>
+      </aside>
+    </div>
+
+    <section id="console" aria-label="Output" hidden>
+      <div class="console-head">
+        <span class="console-title">Output</span>
+        <span class="demo-badge" title="Alur attach dan execute disimulasikan di UI ini. Tidak ada proses Roblox yang benar-benar disentuh.">demo</span>
+        <span class="console-meta" id="cursor-pos">Ln 1, Col 1</span>
+        <button type="button" class="console-clear" id="btn-clear-log">Hapus</button>
+      </div>
+      <div id="console-out" role="log" aria-live="polite" tabindex="0"></div>
+    </section>
+
+    <footer id="actionbar">
+      <button type="button" class="act" id="btn-execute" title="Execute (Ctrl+Enter)">Execute</button>
+      <button type="button" class="act" id="btn-clear">Clear</button>
+      <button type="button" class="act" id="btn-open" title="Open File (Ctrl+O)">Open File</button>
+      <button type="button" class="act" id="btn-exec-file">Execute File</button>
+      <button type="button" class="act" id="btn-save" title="Save File (Ctrl+S)">Save File</button>
+      <button type="button" class="act" id="btn-options">Options</button>
+      <button type="button" class="act" id="btn-console" aria-pressed="false" title="Tampilkan atau sembunyikan output (Ctrl+`)">Console</button>
+      <span class="spacer"></span>
+      <button type="button" class="act files-toggle" id="btn-files" aria-pressed="false" aria-controls="files">Files</button>
+      <button type="button" class="act act--attach" id="btn-attach" aria-pressed="false">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="attach-label">Attach</span>
+      </button>
+      <button type="button" class="act" id="btn-hub">Script Hub</button>
+    </footer>
+
+  </div>
+
+  <div id="dock" hidden>
+    <span class="dot" aria-hidden="true"></span>
+    <span>EXBER (SynapseZ Mod) - v1.0.8</span>
+    <button type="button" class="dock-open" id="btn-dock-open">Buka</button>
+  </div>
+
+  <div id="launcher" hidden>
+    <div class="launcher-card">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <defs>
+          <linearGradient id="markGrad2" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#f0abfc"/>
+            <stop offset="1" stop-color="#7c3aed"/>
+          </linearGradient>
+        </defs>
+        <path d="M5 3h14v3.6H9v3.5h8.4v3.6H9v3.7h10V21H5z" fill="url(#markGrad2)"/>
+      </svg>
+      <h1>EXBER (SynapseZ Mod)</h1>
+      <p>Jendela ditutup. Script dan pengaturan tetap tersimpan.</p>
+      <button type="button" class="act" id="btn-relaunch">Jalankan EXBER</button>
+    </div>
+  </div>
+
+</div>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<div class="overlay" id="hub-overlay" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="hub-title">
+    <div class="dialog-bar">
+      <span class="dialog-title" id="hub-title">Script Hub</span>
+      <button type="button" class="dialog-x" id="hub-close" aria-label="Tutup script hub">✕</button>
+    </div>
+    <div class="dialog-body">
+      <div class="hub-tools">
+        <input type="search" class="hub-search" id="hub-search" placeholder="Cari script, kategori, atau deskripsi" aria-label="Cari script">
+      </div>
+      <div class="hub-cats" id="hub-cats" aria-label="Filter kategori"></div>
+      <div class="hub-list" id="hub-list"></div>
+      <div class="hub-count" id="hub-count"></div>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="options-overlay" hidden>
+  <div class="dialog dialog--sm" role="dialog" aria-modal="true" aria-labelledby="options-title">
+    <div class="dialog-bar">
+      <span class="dialog-title" id="options-title">Options</span>
+      <button type="button" class="dialog-x" id="options-close" aria-label="Tutup options">✕</button>
+    </div>
+    <div class="dialog-body">
+      <div class="form-grid">
+        <label for="opt-font">Ukuran font editor</label>
+        <select class="field" id="opt-font">
+          <option value="11">11 px</option>
+          <option value="12">12 px</option>
+          <option value="13">13 px</option>
+          <option value="14">14 px</option>
+          <option value="15">15 px</option>
+          <option value="16">16 px</option>
+        </select>
+
+        <label for="opt-tab">Lebar indentasi</label>
+        <select class="field" id="opt-tab">
+          <option value="2">2 spasi</option>
+          <option value="4">4 spasi</option>
+          <option value="8">8 spasi</option>
+        </select>
+
+        <label for="opt-wrap">Word wrap</label>
+        <input type="checkbox" class="check" id="opt-wrap">
+
+        <label for="opt-autoclose">
+          Auto close bracket
+          <span class="form-hint" id="opt-autoclose-hint">Hanya aktif saat CodeMirror berhasil dimuat.</span>
+        </label>
+        <input type="checkbox" class="check" id="opt-autoclose">
+
+        <label for="opt-confirm">Konfirmasi sebelum Clear</label>
+        <input type="checkbox" class="check" id="opt-confirm">
+
+        <div class="section-divider"></div>
+
+        <label for="btn-reset-library">
+          Daftar script tersimpan
+          <span class="form-hint">Menghapus semua file di panel Scripts. Tab yang terbuka tetap ada.</span>
+        </label>
+        <button type="button" class="danger-btn" id="btn-reset-library">Reset daftar</button>
+      </div>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="act" id="options-done">Selesai</button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="confirm-overlay" hidden>
+  <div class="dialog dialog--sm" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+    <div class="dialog-bar">
+      <span class="dialog-title" id="confirm-title">Konfirmasi</span>
+    </div>
+    <div class="dialog-body">
+      <p class="dialog-text" id="confirm-text"></p>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="act" id="confirm-cancel">Batal</button>
+      <button type="button" class="act" id="confirm-ok">Lanjutkan</button>
+    </div>
+  </div>
+</div>
+
+<input type="file" id="file-input" accept=".lua,.luau,.txt" hidden>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js" defer></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/lua/lua.min.js" defer></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/matchbrackets.min.js" defer></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/closebrackets.min.js" defer></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/comment/comment.min.js" defer></script>
+
+<script>
+(function () {
+  "use strict";
+
+  var STORE_KEY = "exber.state.v1";
+
+  var STARTER_CODE = [
+    "--[[",
+    "    EXBER (SynapseZ Mod) - v1.0.8",
+    "    Attach dulu, lalu Execute.",
+    "    Ctrl+Enter execute, Ctrl+S simpan, Ctrl+O buka file.",
+    "]]",
+    "",
+    "local Players = game:GetService(\"Players\")",
+    "local lp = Players.LocalPlayer",
+    "",
+    "print((\"Halo, %s (id %d)\"):format(lp.Name, lp.UserId))",
+    ""
+  ].join("\n");
+
+  var HUB_SCRIPTS = [
+    {
+      cat: "Universal",
+      name: "Infinite Yield",
+      desc: "Kumpulan admin command untuk game apa saja.",
+      code: "-- Infinite Yield\nloadstring(game:HttpGet(\"https://raw.githubusercontent.com/EdgeIY/infiniteyield/master/source\"))()"
+    },
+    {
+      cat: "Universal",
+      name: "Dex Explorer",
+      desc: "Instance explorer untuk membaca isi game.",
+      code: "-- Dex Explorer\nloadstring(game:HttpGet(\"https://raw.githubusercontent.com/infyiff/dex/master/Dex.lua\"))()"
+    },
+    {
+      cat: "Universal",
+      name: "Dark Dex",
+      desc: "Explorer alternatif dengan tampilan gelap.",
+      code: "-- Dark Dex\nloadstring(game:HttpGet(\"https://raw.githubusercontent.com/xHeptc/Kavo-UI-Library/main/source.lua\"))()"
+    },
+    {
+      cat: "Utility",
+      name: "ESP Universal",
+      desc: "Highlight semua pemain lewat SelectionBox.",
+      code: [
+        "-- ESP Universal",
+        "local Players = game:GetService(\"Players\")",
+        "local lp = Players.LocalPlayer",
+        "local cam = workspace.CurrentCamera",
+        "",
+        "for _, p in ipairs(Players:GetPlayers()) do",
+        "  if p ~= lp and p.Character then",
+        "    local hl = Instance.new(\"SelectionBox\")",
+        "    hl.Adornee = p.Character",
+        "    hl.Color3 = Color3.fromRGB(255, 0, 0)",
+        "    hl.Parent = cam",
+        "  end",
+        "end",
+        "",
+        "print(\"[ESP] Aktif untuk \" .. #Players:GetPlayers() .. \" pemain\")"
+      ].join("\n")
+    },
+    {
+      cat: "Utility",
+      name: "Speed Hack",
+      desc: "Set WalkSpeed dan JumpPower karakter.",
+      code: [
+        "-- Speed Hack",
+        "local lp = game:GetService(\"Players\").LocalPlayer",
+        "local char = lp.Character or lp.CharacterAdded:Wait()",
+        "local hum = char:WaitForChild(\"Humanoid\")",
+        "",
+        "hum.WalkSpeed = 100",
+        "hum.JumpPower = 120",
+        "print(\"[Speed] WalkSpeed=\" .. hum.WalkSpeed)"
+      ].join("\n")
+    },
+    {
+      cat: "Utility",
+      name: "Fly Script",
+      desc: "Terbang bebas, tekan F untuk toggle.",
+      code: [
+        "-- Fly Script",
+        "local lp = game:GetService(\"Players\").LocalPlayer",
+        "local uis = game:GetService(\"UserInputService\")",
+        "local rs = game:GetService(\"RunService\")",
+        "local char = lp.Character or lp.CharacterAdded:Wait()",
+        "local hrp = char:WaitForChild(\"HumanoidRootPart\")",
+        "local speed = 50",
+        "local flying = false",
+        "",
+        "local bv = Instance.new(\"BodyVelocity\")",
+        "bv.Velocity = Vector3.zero",
+        "bv.MaxForce = Vector3.new(1, 1, 1) * math.huge",
+        "",
+        "uis.InputBegan:Connect(function (inp)",
+        "  if inp.KeyCode == Enum.KeyCode.F then",
+        "    flying = not flying",
+        "    bv.Parent = flying and hrp or nil",
+        "    print(\"[Fly] \" .. (flying and \"Aktif\" or \"Nonaktif\"))",
+        "  end",
+        "end)",
+        "",
+        "rs.Heartbeat:Connect(function ()",
+        "  if not flying then return end",
+        "  local cam = workspace.CurrentCamera",
+        "  local mv = Vector3.zero",
+        "  if uis:IsKeyDown(Enum.KeyCode.W) then mv = mv + cam.CFrame.LookVector end",
+        "  if uis:IsKeyDown(Enum.KeyCode.S) then mv = mv - cam.CFrame.LookVector end",
+        "  if uis:IsKeyDown(Enum.KeyCode.A) then mv = mv - cam.CFrame.RightVector end",
+        "  if uis:IsKeyDown(Enum.KeyCode.D) then mv = mv + cam.CFrame.RightVector end",
+        "  bv.Velocity = mv * speed",
+        "end)"
+      ].join("\n")
+    },
+    {
+      cat: "Diagnostics",
+      name: "UNC Checker",
+      desc: "Cek ketersediaan fungsi UNC di environment.",
+      code: [
+        "-- UNC Checker",
+        "local passed, failed = 0, 0",
+        "",
+        "local function check(name, fn)",
+        "  local ok, err = pcall(fn)",
+        "  if ok then",
+        "    passed = passed + 1",
+        "    print(\"[ok] \" .. name)",
+        "  else",
+        "    failed = failed + 1",
+        "    warn(\"[fail] \" .. name .. \": \" .. tostring(err))",
+        "  end",
+        "end",
+        "",
+        "check(\"getgenv\", function () assert(type(getgenv()) == \"table\") end)",
+        "check(\"getrenv\", function () assert(type(getrenv()) == \"table\") end)",
+        "check(\"checkcaller\", function () checkcaller() end)",
+        "check(\"newcclosure\", function () assert(type(newcclosure(function () end)) == \"function\") end)",
+        "",
+        "print((\"[UNC] %d/%d passed\"):format(passed, passed + failed))"
+      ].join("\n")
+    },
+    {
+      cat: "Diagnostics",
+      name: "Env Dump",
+      desc: "Cetak semua fungsi di global environment.",
+      code: [
+        "-- Env Dump",
+        "local env = getgenv()",
+        "local count = 0",
+        "",
+        "for k, v in pairs(env) do",
+        "  if type(v) == \"function\" then",
+        "    print(\"[fn] \" .. tostring(k))",
+        "    count = count + 1",
+        "  end",
+        "end",
+        "",
+        "print((\"Total: %d fungsi\"):format(count))"
+      ].join("\n")
+    }
+  ];
+
+  var state = null;
+  var editor = { cm: null, ta: null };
+  var silent = false;
+  var attaching = false;
+  var pending_mode = "open";
+  var toast_timer = null;
+  var confirm_resolver = null;
+  var last_focus = null;
+  var hub_q = "";
+  var hub_cat = "Semua";
+  var console_open = false;
+
+  function $(id) { return document.getElementById(id); }
+  function qsa(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
+
+  function now_time() {
+    var d = new Date();
+    var p = function (n) { return String(n).padStart(2, "0"); };
+    return p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+  }
+
+  /* ------------------------------------------------------------ state */
+
+  function default_state() {
+    var seed_files = HUB_SCRIPTS.filter(function (s) {
+      return s.name === "ESP Universal" || s.name === "Speed Hack" || s.name === "Fly Script";
+    }).map(function (s, i) {
+      return { id: "seed-" + i, name: s.name + ".lua", code: s.code };
+    });
+
+    return {
+      docs: [{ id: "d1", name: "Script 1", code: STARTER_CODE, fileId: null, dirty: false }],
+      activeId: "d1",
+      nextId: 2,
+      files: seed_files,
+      settings: { font: 13, tab: 4, wrap: false, autoclose: true, confirm: true }
+    };
+  }
+
+  function store_read() {
+    try {
+      var raw = localStorage.getItem(STORE_KEY);
+      if (!raw) return null;
+      var parsed = JSON.parse(raw);
+      if (!parsed || !Array.isArray(parsed.docs) || parsed.docs.length === 0) return null;
+      if (!Array.isArray(parsed.files)) parsed.files = [];
+      var d = default_state().settings;
+      parsed.settings = Object.assign(d, parsed.settings || {});
+      parsed.nextId = parsed.nextId || parsed.docs.length + 1;
+      if (!parsed.docs.some(function (x) { return x.id === parsed.activeId; })) {
+        parsed.activeId = parsed.docs[0].id;
+      }
+      return parsed;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function store_write() {
+    try {
+      localStorage.setItem(STORE_KEY, JSON.stringify({
+        docs: state.docs,
+        activeId: state.activeId,
+        nextId: state.nextId,
+        files: state.files,
+        settings: state.settings
+      }));
+    } catch (e) {
+      /* private mode or quota: the session keeps working in memory */
+    }
+  }
+
+  var store_timer = null;
+  function store_write_soon() {
+    clearTimeout(store_timer);
+    store_timer = setTimeout(store_write, 400);
+  }
+
+  /* ----------------------------------------------------------- editor */
+
+  function editor_init() {
+    var host = $("editor-host");
+
+    if (window.CodeMirror) {
+      var ta = $("fallback-editor");
+      editor.cm = window.CodeMirror(function (node) {
+        host.appendChild(node);
+      }, {
+        value: "",
+        mode: "lua",
+        theme: "exber",
+        lineNumbers: true,
+        matchBrackets: true,
+        autoCloseBrackets: state.settings.autoclose,
+        indentUnit: state.settings.tab,
+        tabSize: state.settings.tab,
+        indentWithTabs: false,
+        lineWrapping: state.settings.wrap,
+        autofocus: false,
+        extraKeys: {
+          Tab: function (cm) { cm.execCommand("insertSoftTab"); },
+          "Ctrl-/": function (cm) { cm.execCommand("toggleComment"); }
+        }
+      });
+      ta.remove();
+
+      editor.cm.getWrapperElement().style.fontSize = state.settings.font + "px";
+      var input = editor.cm.getInputField();
+      if (input) {
+        input.setAttribute("aria-label", "Editor script Luau");
+        input.setAttribute("autocapitalize", "off");
+        input.setAttribute("autocomplete", "off");
+        input.setAttribute("spellcheck", "false");
+      }
+
+      editor.cm.on("change", on_editor_change);
+      editor.cm.on("cursorActivity", update_cursor_pos);
+    } else {
+      editor.ta = $("fallback-editor");
+      editor.ta.value = "";
+      editor.ta.addEventListener("input", on_editor_change);
+      editor.ta.addEventListener("keyup", update_cursor_pos);
+      editor.ta.addEventListener("click", update_cursor_pos);
+      editor.ta.style.fontSize = state.settings.font + "px";
+      editor.ta.style.whiteSpace = state.settings.wrap ? "pre-wrap" : "pre";
+      var fan = $("opt-autoclose");
+      fan.checked = false;
+      fan.disabled = true;
+      $("opt-autoclose-hint").textContent = "Tidak tersedia: CodeMirror gagal dimuat dari CDN.";
+    }
+  }
+
+  function editor_get() {
+    return editor.cm ? editor.cm.getValue() : (editor.ta ? editor.ta.value : "");
+  }
+
+  function editor_write(value) {
+    silent = true;
+    if (editor.cm) {
+      editor.cm.setValue(value);
+      editor.cm.clearHistory();
+    } else if (editor.ta) {
+      editor.ta.value = value;
+    }
+    silent = false;
+  }
+
+  function editor_focus() {
+    if (editor.cm) editor.cm.focus();
+    else if (editor.ta) editor.ta.focus();
+  }
+
+  function editor_refresh() {
+    if (editor.cm) editor.cm.refresh();
+  }
+
+  function update_cursor_pos() {
+    var el = $("cursor-pos");
+    if (editor.cm) {
+      var c = editor.cm.getCursor();
+      el.textContent = "Ln " + (c.line + 1) + ", Col " + (c.ch + 1);
+      return;
+    }
+    if (editor.ta) {
+      var value = editor.ta.value.slice(0, editor.ta.selectionStart);
+      var lines = value.split("\n");
+      el.textContent = "Ln " + lines.length + ", Col " + (lines[lines.length - 1].length + 1);
+    }
+  }
+
+  function on_editor_change() {
+    if (silent) return;
+    var doc = doc_current();
+    if (!doc) return;
+    doc.code = editor_get();
+    if (!doc.dirty) {
+      doc.dirty = true;
+      render_tabs();
+    }
+    store_write_soon();
+  }
+
+  function editor_set_opt(name, value) {
+    if (editor.cm) {
+      if (name === "font") document.documentElement.style.setProperty("--code-size", value + "px");
+      if (name === "tab") { editor.cm.setOption("tabSize", value); editor.cm.setOption("indentUnit", value); }
+      if (name === "wrap") editor.cm.setOption("lineWrapping", value);
+      if (name === "autoclose") editor.cm.setOption("autoCloseBrackets", value);
+      editor_refresh();
+      return;
+    }
+    if (!editor.ta) return;
+    if (name === "font") document.documentElement.style.setProperty("--code-size", value + "px");
+    if (name === "tab") editor.ta.style.tabSize = value;
+    if (name === "wrap") editor.ta.style.whiteSpace = value ? "pre-wrap" : "pre";
+  }
+
+  /* ------------------------------------------------------------- docs */
+
+  function doc_current() {
+    return state.docs.filter(function (d) { return d.id === state.activeId; })[0] || null;
+  }
+
+  function doc_flush() {
+    var doc = doc_current();
+    if (doc) doc.code = editor_get();
+  }
+
+  function add_doc(name, code, file_id, focus) {
+    var id = "d" + state.nextId++;
+    var doc = { id: id, name: name, code: code || "", fileId: file_id || null, dirty: false };
+    state.docs.push(doc);
+    state.activeId = id;
+    editor_write(doc.code);
+    render_tabs();
+    render_files();
+    store_write();
+    if (focus !== false) editor_focus();
+    return doc;
+  }
+
+  function activate_doc(id) {
+    if (id === state.activeId) { editor_focus(); return; }
+    doc_flush();
+    state.activeId = id;
+    var doc = doc_current();
+    editor_write(doc ? doc.code : "");
+    render_tabs();
+    render_files();
+    editor_focus();
+    store_write();
+  }
+
+  function close_doc(id) {
+    var idx = state.docs.findIndex(function (d) { return d.id === id; });
+    if (idx === -1) return;
+
+    var was_active = state.docs[idx].id === state.activeId;
+    state.docs.splice(idx, 1);
+
+    if (state.docs.length === 0) {
+      state.docs.push({ id: "d" + state.nextId++, name: "Script 1", code: "", fileId: null, dirty: false });
+      state.activeId = state.docs[0].id;
+      editor_write("");
+    } else if (was_active) {
+      var next = state.docs[Math.min(idx, state.docs.length - 1)];
+      state.activeId = next.id;
+      editor_write(next.code);
+    }
+
+    render_tabs();
+    render_files();
+    store_write();
+    editor_focus();
+  }
+
+  /* ------------------------------------------------------------ render */
+
+  function render_tabs() {
+    var bar = $("tabbar");
+    var add = $("btn-add-tab");
+    qsa(".tab", bar).forEach(function (n) { n.remove(); });
+
+    state.docs.forEach(function (doc) {
+      var tab = document.createElement("button");
+      tab.type = "button";
+      tab.className = "tab";
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-selected", String(doc.id === state.activeId));
+      tab.dataset.id = doc.id;
+      tab.title = doc.name;
+
+      var name = document.createElement("span");
+      name.className = "tab-name";
+      name.textContent = doc.name + (doc.dirty ? " *" : "");
+
+      var x = document.createElement("span");
+      x.className = "tab-x";
+      x.textContent = "✕";
+      x.setAttribute("aria-hidden", "true");
+      x.dataset.close = doc.id;
+
+      tab.appendChild(name);
+      tab.appendChild(x);
+      bar.insertBefore(tab, add);
+    });
+  }
+
+  function render_files() {
+    var list = $("files-list");
+    list.textContent = "";
+    $("files-count").textContent = String(state.files.length);
+
+    if (state.files.length === 0) {
+      var empty = document.createElement("p");
+      empty.className = "files-empty";
+      empty.textContent = "Belum ada file. Pakai Save File untuk menyimpan script ke daftar ini.";
+      list.appendChild(empty);
+      return;
+    }
+
+    var active = doc_current();
+    state.files.forEach(function (file) {
+      var item = document.createElement("button");
+      item.type = "button";
+      item.className = "file-item" + (active && active.fileId === file.id ? " active" : "");
+      item.textContent = file.name;
+      item.title = file.name;
+      item.dataset.file = file.id;
+      list.appendChild(item);
+    });
+  }
+
+  function render_status() {
+    $("status-dot").className = "dot" + (state.attached ? " on" : "");
+    $("status-text").textContent = state.attached ? "Terhubung" : "Tidak terhubung";
+    $("btn-attach").setAttribute("aria-pressed", String(state.attached));
+    $("attach-label").textContent = state.attached ? "Detach" : "Attach";
+  }
+
+  /* ----------------------------------------------------------- console */
+
+  function log(kind, text) {
+    var out = $("console-out");
+    var line = document.createElement("div");
+    line.className = "log-line " + kind;
+
+    var time = document.createElement("span");
+    time.className = "log-time";
+    time.textContent = now_time();
+
+    var tag = document.createElement("span");
+    tag.className = "log-tag";
+    tag.textContent = kind;
+
+    var msg = document.createElement("span");
+    msg.className = "log-msg";
+    msg.textContent = text;
+
+    line.appendChild(time);
+    line.appendChild(tag);
+    line.appendChild(msg);
+    out.appendChild(line);
+    out.scrollTop = out.scrollHeight;
+
+    while (out.children.length > 300) out.firstElementChild.remove();
+  }
+
+  function set_console(open) {
+    console_open = open;
+    $("console").hidden = !open;
+    $("btn-console").setAttribute("aria-pressed", String(open));
+    editor_refresh();
+  }
+
+  function ensure_console() {
+    if (!console_open) set_console(true);
+  }
+
+  /* ------------------------------------------------------------ toast */
+
+  function toast(message) {
+    var el = $("toast");
+    el.textContent = message;
+    el.classList.add("show");
+    clearTimeout(toast_timer);
+    toast_timer = setTimeout(function () { el.classList.remove("show"); }, 2000);
+  }
+
+  /* ---------------------------------------------------------- actions */
+
+  function execute_current() {
+    var doc = doc_current();
+    var code = editor_get().trim();
+
+    if (!code) {
+      ensure_console();
+      log("warn", "Execute: editor kosong, tidak ada yang dikirim.");
+      toast("Editor kosong");
+      return;
+    }
+
+    ensure_console();
+
+    if (!state.attached) {
+      log("warn", "Execute: belum attach. Klik Attach dulu.");
+      toast("Attach dulu sebelum execute");
+      $("btn-attach").focus();
+      return;
+    }
+
+    var lines = code.split("\n").length;
+    log("info", "Execute: " + (doc ? doc.name : "script") + " (" + lines + " baris) dikirim ke scheduler.");
+    toast("Script dikirim");
+  }
+
+  function save_file() {
+    var doc = doc_current();
+    if (!doc) return;
+
+    doc.code = editor_get();
+    var name = doc.name;
+
+    if (!doc.fileId) {
+      var input = window.prompt("Nama file:", /\.(lua|luau|txt)$/i.test(name) ? name : name + ".lua");
+      if (!input) return;
+      name = input.trim();
+      if (!name) return;
+      if (!/\.(lua|luau|txt)$/i.test(name)) name += ".lua";
+      doc.fileId = "f" + Date.now();
+      state.files.push({ id: doc.fileId, name: name, code: doc.code });
+    }
+
+    doc.name = name;
+    doc.dirty = false;
+
+    var entry = state.files.filter(function (f) { return f.id === doc.fileId; })[0];
+    if (entry) { entry.name = name; entry.code = doc.code; }
+
+    download(name, doc.code);
+    render_tabs();
+    render_files();
+    store_write();
+    log("ok", "Save: " + name);
+    toast("Disimpan: " + name);
+  }
+
+  function download(name, code) {
+    var blob = new Blob([code], { type: "text/plain;charset=utf-8" });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
+
+  function open_file(mode) {
+    pending_mode = mode;
+    $("file-input").value = "";
+    $("file-input").click();
+  }
+
+  function handle_file(event) {
+    var file = event.target.files && event.target.files[0];
+    if (!file) return;
+
+    var reader = new FileReader();
+    reader.onload = function (ev) {
+      var text = String(ev.target.result || "");
+      var doc = add_doc(file.name, text, null, true);
+      log("info", "Open File: " + file.name + " (" + text.split("\n").length + " baris)");
+      toast("Dibuka: " + file.name);
+      if (pending_mode === "run") {
+        state.attached ? execute_current() : (ensure_console(), log("warn", "Execute File: belum attach, file hanya dimuat ke editor."));
+      }
+      doc.dirty = false;
+      render_tabs();
+    };
+    reader.onerror = function () {
+      ensure_console();
+      log("err", "Gagal membaca file: " + file.name);
+      toast("Gagal membaca file");
+    };
+    reader.readAsText(file);
+  }
+
+  function clear_editor() {
+    var run = function () {
+      editor_write("");
+      var doc = doc_current();
+      if (doc) { doc.code = ""; doc.dirty = false; }
+      render_tabs();
+      store_write();
+      log("info", "Clear: editor dikosongkan.");
+      editor_focus();
+    };
+
+    if (!state.settings.confirm) { run(); return; }
+
+    ask_confirm("Hapus semua isi editor pada tab ini?", "Hapus isi").then(function (ok) {
+      if (ok) run();
+    });
+  }
+
+  function attach_toggle() {
+    if (attaching) return;
+
+    if (state.attached) {
+      state.attached = false;
+      render_status();
+      ensure_console();
+      log("info", "Detach: sesi diakhiri, status kembali tidak terhubung.");
+      toast("Detached");
+      return;
+    }
+
+    attaching = true;
+    var btn = $("btn-attach");
+    btn.disabled = true;
+    ensure_console();
+
+    var steps = [
+      ["info", "Attach: mencari proses RobloxPlayerBeta."],
+      ["info", "Attach: membuka handle proses."],
+      ["info", "Attach: menyiapkan loader dan alokasi memori."],
+      ["info", "Attach: memetakan payload."]
+    ];
+
+    steps.forEach(function (step, i) {
+      setTimeout(function () { log(step[0], step[1]); }, 240 * (i + 1));
+    });
+
+    setTimeout(function () {
+      state.attached = true;
+      attaching = false;
+      btn.disabled = false;
+      render_status();
+      log("ok", "Attach selesai. Status: terhubung.");
+      toast("Terhubung");
+    }, 240 * steps.length + 200);
+  }
+
+  /* ---------------------------------------------------------- dialogs */
+
+  function open_overlay(overlay, focus_target) {
+    last_focus = document.activeElement;
+    overlay.hidden = false;
+    var target = focus_target || overlay.querySelector("button, input, select");
+    if (target) target.focus();
+    editor_refresh();
+  }
+
+  function close_overlay(overlay) {
+    overlay.hidden = true;
+    if (last_focus && document.contains(last_focus)) last_focus.focus();
+    last_focus = null;
+    editor_refresh();
+  }
+
+  function trap_focus(event, overlay) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (overlay.id === "confirm-overlay") resolve_confirm(false);
+      else close_overlay(overlay);
+      return;
+    }
+    if (event.key !== "Tab") return;
+
+    var items = qsa("button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea, [href], [tabindex]:not([tabindex='-1'])", overlay)
+      .filter(function (el) { return el.offsetParent !== null; });
+    if (items.length === 0) return;
+
+    var first = items[0];
+    var last = items[items.length - 1];
+
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  function ask_confirm(message, ok_label) {
+    var overlay = $("confirm-overlay");
+    $("confirm-text").textContent = message;
+    $("confirm-ok").textContent = ok_label || "Lanjutkan";
+    open_overlay(overlay, $("confirm-cancel"));
+
+    return new Promise(function (resolve) {
+      confirm_resolver = resolve;
+    });
+  }
+
+  function resolve_confirm(value) {
+    var overlay = $("confirm-overlay");
+    var fn = confirm_resolver;
+    confirm_resolver = null;
+    overlay.hidden = true;
+    editor_refresh();
+    if (fn) fn(value);
+    if (last_focus && document.contains(last_focus)) last_focus.focus();
+    last_focus = null;
+  }
+
+  /* ------------------------------------------------------------- hub */
+
+  function hub_categories() {
+    var seen = [];
+    HUB_SCRIPTS.forEach(function (s) {
+      if (seen.indexOf(s.cat) === -1) seen.push(s.cat);
+    });
+    return ["Semua"].concat(seen);
+  }
+
+  function render_hub() {
+    var cats = $("hub-cats");
+    cats.textContent = "";
+    hub_categories().forEach(function (cat) {
+      var chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "chip";
+      chip.textContent = cat;
+      chip.setAttribute("aria-pressed", String(cat === hub_cat));
+      chip.dataset.cat = cat;
+      cats.appendChild(chip);
+    });
+
+    var list = $("hub-list");
+    list.textContent = "";
+
+    var q = hub_q.toLowerCase();
+    var items = HUB_SCRIPTS.filter(function (s) {
+      var cat_ok = hub_cat === "Semua" || s.cat === hub_cat;
+      var text_ok = q === "" ||
+        s.name.toLowerCase().indexOf(q) !== -1 ||
+        s.desc.toLowerCase().indexOf(q) !== -1 ||
+        s.cat.toLowerCase().indexOf(q) !== -1;
+      return cat_ok && text_ok;
+    });
+
+    if (items.length === 0) {
+      var empty = document.createElement("p");
+      empty.className = "hub-empty";
+      empty.textContent = "Tidak ada script yang cocok dengan pencarian ini.";
+      list.appendChild(empty);
+    }
+
+    items.forEach(function (script) {
+      var row = document.createElement("div");
+      row.className = "hub-row";
+
+      var main = document.createElement("div");
+      main.className = "hub-row__main";
+
+      var name = document.createElement("div");
+      name.className = "hub-row__name";
+      var name_text = document.createElement("span");
+      name_text.textContent = script.name;
+      var cat = document.createElement("span");
+      cat.className = "hub-row__cat";
+      cat.textContent = script.cat;
+      name.appendChild(name_text);
+      name.appendChild(cat);
+
+      var desc = document.createElement("div");
+      desc.className = "hub-row__desc";
+      desc.textContent = script.desc;
+
+      main.appendChild(name);
+      main.appendChild(desc);
+
+      var acts = document.createElement("div");
+      acts.className = "hub-row__acts";
+
+      var load = document.createElement("button");
+      load.type = "button";
+      load.className = "act";
+      load.textContent = "Load";
+      load.dataset.load = script.name;
+
+      var run = document.createElement("button");
+      run.type = "button";
+      run.className = "act";
+      run.textContent = "Execute";
+      run.dataset.run = script.name;
+
+      acts.appendChild(load);
+      acts.appendChild(run);
+
+      row.appendChild(main);
+      row.appendChild(acts);
+      list.appendChild(row);
+    });
+
+    $("hub-count").textContent = items.length + " dari " + HUB_SCRIPTS.length + " script";
+  }
+
+  function hub_open() {
+    $("hub-search").value = "";
+    hub_q = "";
+    hub_cat = "Semua";
+    render_hub();
+    open_overlay($("hub-overlay"), $("hub-search"));
+  }
+
+  function hub_action(name, execute) {
+    var script = HUB_SCRIPTS.filter(function (s) { return s.name === name; })[0];
+    if (!script) return;
+
+    close_overlay($("hub-overlay"));
+
+    var existing = state.docs.filter(function (d) { return d.name === script.name; })[0];
+    if (existing) {
+      activate_doc(existing.id);
+    } else {
+      add_doc(script.name, script.code, null, true);
+    }
+
+    log("info", "Script Hub: " + script.name + " dimuat ke tab baru.");
+    toast("Dimuat: " + script.name);
+
+    if (execute) execute_current();
+  }
+
+  /* --------------------------------------------------------- options */
+
+  function options_sync() {
+    $("opt-font").value = String(state.settings.font);
+    $("opt-tab").value = String(state.settings.tab);
+    $("opt-wrap").checked = !!state.settings.wrap;
+    $("opt-autoclose").checked = !!state.settings.autoclose;
+    $("opt-confirm").checked = !!state.settings.confirm;
+  }
+
+  function options_apply() {
+    state.settings.font = Number($("opt-font").value);
+    state.settings.tab = Number($("opt-tab").value);
+    state.settings.wrap = $("opt-wrap").checked;
+    state.settings.autoclose = $("opt-autoclose").checked;
+    state.settings.confirm = $("opt-confirm").checked;
+
+    editor_set_opt("font", state.settings.font);
+    editor_set_opt("tab", state.settings.tab);
+    editor_set_opt("wrap", state.settings.wrap);
+    editor_set_opt("autoclose", state.settings.autoclose);
+    store_write();
+  }
+
+  /* ------------------------------------------------------ window chrome */
+
+  function window_minimize() {
+    $("window").hidden = true;
+    $("dock").hidden = false;
+    $("launcher").hidden = true;
+  }
+
+  function window_restore() {
+    $("window").hidden = false;
+    $("dock").hidden = true;
+    $("launcher").hidden = true;
+    editor_refresh();
+    editor_focus();
+  }
+
+  function window_close() {
+    $("window").hidden = true;
+    $("dock").hidden = true;
+    $("launcher").hidden = false;
+    $("btn-relaunch").focus();
+  }
+
+  function window_max_toggle() {
+    var win = $("window");
+    var restored = win.classList.toggle("is-restored");
+    $("ico-max").hidden = restored;
+    $("ico-restore").hidden = !restored;
+    $("btn-max").setAttribute("aria-label", restored ? "Maksimalkan jendela" : "Kembalikan ukuran jendela");
+    editor_refresh();
+  }
+
+  /* ------------------------------------------------------------- wiring */
+
+  function wire() {
+    $("btn-add-tab").addEventListener("click", function () {
+      add_doc("Script " + state.nextId, "", null, true);
+      store_write();
+    });
+
+    $("tabbar").addEventListener("click", function (event) {
+      var close = event.target.closest("[data-close]");
+      if (close) {
+        close_doc(close.dataset.close);
+        return;
+      }
+      var tab = event.target.closest(".tab");
+      if (tab) activate_doc(tab.dataset.id);
+    });
+
+    $("tabbar").addEventListener("keydown", function (event) {
+      var tab = event.target.closest(".tab");
+      if (!tab) return;
+      if (event.key === "Delete" || event.key === "Backspace") {
+        event.preventDefault();
+        close_doc(tab.dataset.id);
+      }
+    });
+
+    $("files-list").addEventListener("click", function (event) {
+      var item = event.target.closest("[data-file]");
+      if (!item) return;
+
+      var file = state.files.filter(function (f) { return f.id === item.dataset.file; })[0];
+      if (!file) return;
+
+      var open = state.docs.filter(function (d) { return d.fileId === file.id; })[0];
+      if (open) {
+        activate_doc(open.id);
+      } else {
+        add_doc(file.name, file.code, file.id, true);
+        log("info", "Library: " + file.name + " dibuka.");
+      }
+
+      if (window.matchMedia("(max-width: 820px)").matches) {
+        $("files").classList.remove("open");
+        $("btn-files").setAttribute("aria-pressed", "false");
+      }
+    });
+
+    $("btn-execute").addEventListener("click", execute_current);
+    $("btn-clear").addEventListener("click", clear_editor);
+    $("btn-open").addEventListener("click", function () { open_file("open"); });
+    $("btn-exec-file").addEventListener("click", function () { open_file("run"); });
+    $("btn-save").addEventListener("click", save_file);
+    $("btn-options").addEventListener("click", function () {
+      options_sync();
+      open_overlay($("options-overlay"), $("opt-font"));
+    });
+    $("btn-attach").addEventListener("click", attach_toggle);
+    $("btn-hub").addEventListener("click", hub_open);
+    $("btn-console").addEventListener("click", function () { set_console(!console_open); });
+
+    $("btn-files").addEventListener("click", function () {
+      var drawer = $("files");
+      var open = drawer.classList.toggle("open");
+      $("btn-files").setAttribute("aria-pressed", String(open));
+    });
+
+    $("btn-clear-log").addEventListener("click", function () {
+      $("console-out").textContent = "";
+      log("info", "Output dibersihkan.");
+    });
+
+    $("file-input").addEventListener("change", handle_file);
+
+    /* window chrome */
+    $("btn-min").addEventListener("click", window_minimize);
+    $("btn-max").addEventListener("click", window_max_toggle);
+    $("btn-close").addEventListener("click", window_close);
+    $("btn-dock-open").addEventListener("click", window_restore);
+    $("btn-relaunch").addEventListener("click", window_restore);
+
+    /* hub */
+    $("hub-close").addEventListener("click", function () { close_overlay($("hub-overlay")); });
+    $("hub-search").addEventListener("input", function (event) {
+      hub_q = event.target.value;
+      render_hub();
+    });
+    $("hub-cats").addEventListener("click", function (event) {
+      var chip = event.target.closest("[data-cat]");
+      if (!chip) return;
+      hub_cat = chip.dataset.cat;
+      render_hub();
+    });
+    $("hub-list").addEventListener("click", function (event) {
+      var load = event.target.closest("[data-load]");
+      if (load) { hub_action(load.dataset.load, false); return; }
+      var run = event.target.closest("[data-run]");
+      if (run) hub_action(run.dataset.run, true);
+    });
+
+    /* options */
+    $("options-close").addEventListener("click", function () { close_overlay($("options-overlay")); });
+    $("options-done").addEventListener("click", function () { close_overlay($("options-overlay")); });
+    ["opt-font", "opt-tab", "opt-wrap", "opt-autoclose", "opt-confirm"].forEach(function (id) {
+      $(id).addEventListener("change", options_apply);
+    });
+    $("btn-reset-library").addEventListener("click", function () {
+      ask_confirm("Hapus semua script di panel Scripts? Tab yang sedang terbuka tidak terhapus.", "Hapus daftar").then(function (ok) {
+        if (!ok) return;
+        state.files = [];
+        state.docs.forEach(function (d) { d.fileId = null; });
+        render_files();
+        store_write();
+        log("warn", "Library: daftar script dikosongkan.");
+        toast("Daftar script direset");
+      });
+    });
+
+    /* confirm */
+    $("confirm-ok").addEventListener("click", function () { resolve_confirm(true); });
+    $("confirm-cancel").addEventListener("click", function () { resolve_confirm(false); });
+
+    /* overlays: escape + focus trap + backdrop */
+    ["hub-overlay", "options-overlay", "confirm-overlay"].forEach(function (id) {
+      var overlay = $(id);
+      overlay.addEventListener("keydown", function (event) { trap_focus(event, overlay); });
+      overlay.addEventListener("mousedown", function (event) {
+        if (event.target !== overlay) return;
+        if (id === "confirm-overlay") resolve_confirm(false);
+        else close_overlay(overlay);
+      });
+    });
+
+    /* shortcuts */
+    document.addEventListener("keydown", function (event) {
+      var ctrl = event.ctrlKey || event.metaKey;
+      if (!ctrl) return;
+
+      if (event.key === "Enter") {
+        event.preventDefault();
+        execute_current();
+      } else if (event.key === "s" || event.key === "S") {
+        event.preventDefault();
+        save_file();
+      } else if (event.key === "o" || event.key === "O") {
+        event.preventDefault();
+        open_file("open");
+      } else if (event.key === "t" || event.key === "T") {
+        event.preventDefault();
+        add_doc("Script " + state.nextId, "", null, true);
+      } else if (event.key === "`") {
+        event.preventDefault();
+        set_console(!console_open);
+      }
+    });
+
+    window.addEventListener("resize", editor_refresh);
+    window.addEventListener("beforeunload", store_write);
+  }
+
+  /* --------------------------------------------------------------- boot */
+
+  function boot() {
+    state = store_read() || default_state();
+    state.attached = false;
+
+    editor_init();
+    wire();
+
+    var doc = doc_current();
+    editor_write(doc ? doc.code : "");
+    render_tabs();
+    render_files();
+    render_status();
+    options_sync();
+    options_apply();
+    update_cursor_pos();
+
+    log("info", "EXBER (SynapseZ Mod) v1.0.8 siap.");
+    log("info", "Alur attach dan execute disimulasikan. Tidak ada injeksi nyata dari halaman ini.");
+    log("info", "Ctrl+Enter execute, Ctrl+S simpan, Ctrl+O buka file, Ctrl+` console.");
+
+    editor_focus();
+    store_write();
+
+    /* keep GM_* style APIs untouched: no network calls anywhere in this page */
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot);
+  } else {
+    boot();
+  }
+})();
+</script>
+</body>
+</html>
