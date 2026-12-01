@@ -120,11 +120,12 @@ button:disabled { cursor: not-allowed; }
   color: var(--text-mute);
   white-space: nowrap;
 }
-/* Host mode moves the status node into the action bar; the spacer already
-   pushes it right, so it only needs tighter padding there. */
-#actionbar .status {
-  margin-left: 2px;
-  padding: 0 8px;
+/* Host mode moves the status node into the tab bar; it keeps its own row there
+   instead of turning into a wrapped action-bar cell on narrow windows. */
+#tabbar .status {
+  flex: none;
+  margin-left: auto;
+  padding: 0 10px;
 }
 .dot {
   width: 7px;
@@ -2311,10 +2312,10 @@ button:disabled { cursor: not-allowed; }
 
       /* The OS title bar already owns minimize/maximize/close in host mode, so
          the page's fake one would double up. Keep the status node by moving it
-         into the action bar. */
+         into the tab bar. */
       var statusNode = document.querySelector("#titlebar .status");
-      if (statusNode && $("actionbar")) {
-        $("actionbar").insertBefore(statusNode, $("btn-files"));
+      if (statusNode && $("tabbar")) {
+        $("tabbar").appendChild(statusNode);
       }
       if ($("titlebar")) $("titlebar").style.display = "none";
 
