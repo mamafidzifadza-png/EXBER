@@ -115,10 +115,10 @@ public:
 
 private:
     static bool MatchPattern(const uint8_t* data, const uint8_t* pat,
-                              const bool* mask, size_t len);
+                              const uint8_t* mask, size_t len);
     static void ParsePattern(const char* pattern,
                               std::vector<uint8_t>& bytes,
-                              std::vector<bool>& mask);
+                              std::vector<uint8_t>& mask);
 };
 
 // ─────────────────────────────────────────────────────────────────────────────

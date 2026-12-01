@@ -18,8 +18,8 @@ using namespace Luau;
 //  Luau internal structs kita perlu akses untuk UNC
 // ─────────────────────────────────────────────────────────────────────────────
 
-// TValue — Luau value (16 bytes)
-struct TValue {
+// RawTValue — Luau value as laid out in memory (16 bytes)
+struct RawTValue {
     union {
         double   n;
         int64_t  b;
@@ -56,7 +56,7 @@ struct Proto {
     int      sizeupvalues;
     int      sizelineinfo;
     int      sizelocvars;
-    TValue*  k;        // constants array
+    RawTValue*  k;        // constants array
     uint32_t* code;    // bytecode
     Proto**  p;        // inner protos
     // ... more fields
@@ -102,7 +102,7 @@ static fs::path SafePath(const std::string& rel) {
 static bool IsLClosure(lua_State* L, int idx) {
     if (g_lua.type(L, idx) != Luau::LUA_TFUNCTION) return false;
     auto* cl = reinterpret_cast<LClosure*>(
-        reinterpret_cast<TValue*>(/* stack[idx] */ nullptr)); // placeholder
+        reinterpret_cast<RawTValue*>(/* stack[idx] */ nullptr)); // placeholder
     (void)cl;
     return true; // simplified — real impl reads isC field
 }

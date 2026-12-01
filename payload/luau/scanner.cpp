@@ -14,16 +14,16 @@ ScannedOffsets g_offsets{};
 // ─────────────────────────────────────────────────────────────────────────────
 void Scanner::ParsePattern(const char* pattern,
                             std::vector<uint8_t>& bytes,
-                            std::vector<bool>& mask) {
+                            std::vector<uint8_t>& mask) {
     std::istringstream ss(pattern);
     std::string tok;
     while (ss >> tok) {
         if (tok == "?" || tok == "??") {
             bytes.push_back(0x00);
-            mask.push_back(false);  // wildcard
+            mask.push_back(0);  // wildcard
         } else {
             bytes.push_back(static_cast<uint8_t>(std::stoul(tok, nullptr, 16)));
-            mask.push_back(true);   // must match
+            mask.push_back(1);  // must match
         }
     }
 }
@@ -32,7 +32,7 @@ void Scanner::ParsePattern(const char* pattern,
 //  MatchPattern — bandingkan data vs pattern dengan mask
 // ─────────────────────────────────────────────────────────────────────────────
 bool Scanner::MatchPattern(const uint8_t* data, const uint8_t* pat,
-                            const bool* mask, size_t len) {
+                            const uint8_t* mask, size_t len) {
     for (size_t i = 0; i < len; i++) {
         if (mask[i] && data[i] != pat[i]) return false;
     }

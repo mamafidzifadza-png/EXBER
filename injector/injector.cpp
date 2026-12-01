@@ -92,7 +92,7 @@ InjectResult Injector::Inject(DWORD pid, const std::vector<BYTE>& dllBytes) {
 InjectResult Injector::WaitAndInject(const std::filesystem::path& dllPath,
                                      const std::wstring& procName,
                                      DWORD pollMs) {
-    Log("[*] Menunggu " + std::string(procName.begin(), procName.end()) + "...");
+    Log("[*] Menunggu Roblox process...");
 
     while (true) {
         DWORD pid = ProcessHelper::FindPID(procName);
