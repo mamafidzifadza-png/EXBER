@@ -54,7 +54,7 @@ void PipeServer::ListenLoop() {
         // Buat instance pipe baru untuk koneksi berikutnya
         HANDLE hPipe = CreateNamedPipeA(
             pipeName.c_str(),
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+            PIPE_ACCESS_DUPLEX,
             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
             PIPE_UNLIMITED_INSTANCES,
             PIPE_BUFFER_SIZE,
@@ -67,23 +67,16 @@ void PipeServer::ListenLoop() {
             continue;
         }
 
-        // Tunggu client connect
-        OVERLAPPED ov{};
-        ov.hEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
-        ConnectNamedPipe(hPipe, &ov);
-
-        // Tunggu dengan timeout
-        DWORD waitResult = WaitForSingleObject(ov.hEvent, 500);
-        CloseHandle(ov.hEvent);
+        // Blocking wait. Stop() opens a dummy client so this call returns.
+        BOOL connected = ConnectNamedPipe(hPipe, nullptr);
+        DWORD connectError = connected ? ERROR_SUCCESS : GetLastError();
 
         if (!m_running) {
             CloseHandle(hPipe);
             break;
         }
 
-        if (waitResult == WAIT_TIMEOUT) {
-            // Tidak ada client — coba lagi
-            DisconnectNamedPipe(hPipe);
+        if (!connected && connectError != ERROR_PIPE_CONNECTED) {
             CloseHandle(hPipe);
             continue;
         }
@@ -248,10 +241,14 @@ bool PipeClient::Connect(DWORD robloxPid, DWORD timeoutMs) {
 
 void PipeClient::Disconnect() {
     m_running = false;
+
     if (m_pipe != INVALID_HANDLE_VALUE) {
+        // Unblock the receive thread if it is parked inside ReadFile.
+        if (m_recvThread.joinable()) CancelSynchronousIo(m_recvThread.native_handle());
         CloseHandle(m_pipe);
         m_pipe = INVALID_HANDLE_VALUE;
     }
+
     if (m_recvThread.joinable()) m_recvThread.join();
 }
 

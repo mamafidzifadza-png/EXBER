@@ -7,6 +7,8 @@ if(NOT WIN32)
     message(FATAL_ERROR "Windows only.")
 endif()
 
+add_compile_definitions(_WIN32_WINNT=0x0A00 WINVER=0x0A00)
+
 if(MSVC)
     add_compile_options(/W4 /MP /Ox /GS- /EHsc /wd4100 /wd4201 /wd4996)
 endif()
@@ -31,7 +33,68 @@ add_library(exber_payload SHARED
 target_include_directories(exber_payload PRIVATE include)
 target_link_libraries(exber_payload PRIVATE kernel32 user32 advapi32 wininet psapi)
 
-set_target_properties(exber_injector exber_payload PROPERTIES
+# ── WebView2 SDK (host only) ──────────────────────────────────────────────────
+set(WEBVIEW2_VERSION "1.0.4370.26")
+set(WEBVIEW2_DIR "${CMAKE_BINARY_DIR}/webview2-sdk")
+set(WEBVIEW2_HEADER "${WEBVIEW2_DIR}/build/native/include/WebView2.h")
+
+if(NOT EXISTS "${WEBVIEW2_HEADER}")
+    set(WEBVIEW2_NUPKG "${CMAKE_BINARY_DIR}/microsoft.web.webview2.${WEBVIEW2_VERSION}.nupkg")
+    message(STATUS "Downloading WebView2 SDK ${WEBVIEW2_VERSION}")
+    file(DOWNLOAD
+        "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/${WEBVIEW2_VERSION}/microsoft.web.webview2.${WEBVIEW2_VERSION}.nupkg"
+        "${WEBVIEW2_NUPKG}"
+        STATUS WEBVIEW2_DOWNLOAD_STATUS
+        TLS_VERIFY ON
+        TIMEOUT 180
+    )
+    list(GET WEBVIEW2_DOWNLOAD_STATUS 0 WEBVIEW2_DOWNLOAD_CODE)
+    if(NOT WEBVIEW2_DOWNLOAD_CODE EQUAL 0)
+        list(GET WEBVIEW2_DOWNLOAD_STATUS 1 WEBVIEW2_DOWNLOAD_TEXT)
+        message(FATAL_ERROR "WebView2 SDK download failed: ${WEBVIEW2_DOWNLOAD_TEXT}")
+    endif()
+    file(ARCHIVE_EXTRACT INPUT "${WEBVIEW2_NUPKG}" DESTINATION "${WEBVIEW2_DIR}")
+endif()
+
+if(NOT EXISTS "${WEBVIEW2_HEADER}")
+    message(FATAL_ERROR "WebView2 SDK extraction failed: ${WEBVIEW2_HEADER} missing")
+endif()
+
+# ── Desktop host (Win32 + WebView2) ───────────────────────────────────────────
+set(EXBER_UI_HTML "")
+file(GLOB EXBER_UI_HTML_CANDIDATES "${CMAKE_SOURCE_DIR}/EXBER*Script Hub UI.html")
+if(EXBER_UI_HTML_CANDIDATES)
+    list(GET EXBER_UI_HTML_CANDIDATES 0 EXBER_UI_HTML)
+endif()
+
+add_executable(exber_host WIN32
+    host/main.cpp
+    injector/injector.cpp
+    injector/process.cpp
+    payload/ipc/pipe_server.cpp
+)
+target_include_directories(exber_host PRIVATE
+    include
+    "${WEBVIEW2_DIR}/build/native/include"
+)
+target_link_libraries(exber_host PRIVATE
+    "${WEBVIEW2_DIR}/build/native/x64/WebView2LoaderStatic.lib"
+    kernel32 user32 advapi32 psapi ntdll shell32 shlwapi ole32 oleaut32 version
+)
+add_dependencies(exber_host exber_payload)
+
+if(EXBER_UI_HTML)
+    add_custom_command(TARGET exber_host POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy
+            "${EXBER_UI_HTML}"
+            "$<TARGET_FILE_DIR:exber_host>/ui.html"
+        COMMENT "Copying EXBER UI into host output folder"
+    )
+else()
+    message(WARNING "EXBER UI html not found; exber_host will start without ui.html")
+endif()
+
+set_target_properties(exber_injector exber_payload exber_host PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/build"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/build"
 )

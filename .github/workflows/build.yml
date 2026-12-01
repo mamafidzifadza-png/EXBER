@@ -26,5 +26,7 @@ jobs:
           name: EXBER-build
           path: |
             build/Release/exber_injector.exe
+            build/Release/exber_host.exe
             build/Release/exber_payload.dll
+            build/Release/ui.html
           retention-days: 30

@@ -737,18 +737,105 @@ button:disabled { cursor: not-allowed; }
   font-size: 12px;
 }
 
-#launcher { padding: 16px; }
+/* Start screen: covers the app until the user opens it. */
+#launcher {
+  position: absolute;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background:
+    radial-gradient(620px 320px at 50% 8%, rgba(124, 58, 237, 0.10), transparent 72%),
+    #1b1b1b;
+}
+
 .launcher-card {
   width: min(360px, 100%);
-  padding: 26px 24px;
+  padding: 24px 22px 18px;
   background: var(--chrome);
   border: 1px solid #575757;
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+  border-radius: 3px;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.6);
   text-align: center;
+  animation: launcher-in 0.22s ease-out both;
 }
-.launcher-card svg { width: 34px; height: 34px; }
-.launcher-card h1 { margin: 10px 0 4px; font-size: 15px; font-weight: 600; }
-.launcher-card p { margin: 0 0 18px; font-size: 12px; color: var(--text-mute); }
+
+@keyframes launcher-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: none; }
+}
+
+.launcher-mark {
+  width: 46px;
+  height: 46px;
+  margin: 0 auto 12px;
+  display: grid;
+  place-items: center;
+  background: #2f2f2f;
+  border: 1px solid #5c5c5c;
+  border-radius: 4px;
+}
+.launcher-mark svg { width: 26px; height: 26px; display: block; }
+
+.launcher-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  color: #f0f0f0;
+}
+.launcher-mod { font-weight: 400; color: #c6c6c6; }
+.launcher-version {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border: 1px solid #5c5c5c;
+  border-radius: 2px;
+  font-size: 10.5px;
+  font-weight: 400;
+  color: #c8c8c8;
+  vertical-align: 2px;
+}
+
+.launcher-lead {
+  margin: 12px 0 4px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #d9d9d9;
+}
+.launcher-note {
+  margin: 0 0 18px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-mute);
+}
+
+.launcher-go { height: 36px; padding: 0 24px; font-size: 13px; }
+
+.launcher-hint {
+  margin: 12px 0 0;
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--text-mute);
+}
+.launcher-hint kbd {
+  padding: 1px 5px;
+  border: 1px solid #5c5c5c;
+  border-bottom-width: 2px;
+  border-radius: 2px;
+  background: #2f2f2f;
+  font-family: var(--ui);
+  font-size: 11px;
+  color: #e4e4e4;
+}
+#launcher-session {
+  display: block;
+  margin-top: 6px;
+  font-family: var(--code);
+  font-size: 11px;
+  color: #9a9a9a;
+}
 
 /* ------------------------------------------------------------ responsive */
 
@@ -921,20 +1008,34 @@ button:disabled { cursor: not-allowed; }
     <button type="button" class="dock-open" id="btn-dock-open">Buka</button>
   </div>
 
-  <div id="launcher" hidden>
+  <div id="launcher" role="dialog" aria-modal="true" aria-labelledby="launcher-title" aria-describedby="launcher-lead">
     <div class="launcher-card">
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <defs>
-          <linearGradient id="markGrad2" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0" stop-color="#f0abfc"/>
-            <stop offset="1" stop-color="#7c3aed"/>
-          </linearGradient>
-        </defs>
-        <path d="M5 3h14v3.6H9v3.5h8.4v3.6H9v3.7h10V21H5z" fill="url(#markGrad2)"/>
-      </svg>
-      <h1>EXBER (SynapseZ Mod)</h1>
-      <p>Jendela ditutup. Script dan pengaturan tetap tersimpan.</p>
-      <button type="button" class="act" id="btn-relaunch">Jalankan EXBER</button>
+      <div class="launcher-mark">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <defs>
+            <linearGradient id="markGrad2" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#f0abfc"/>
+              <stop offset="1" stop-color="#7c3aed"/>
+            </linearGradient>
+          </defs>
+          <path d="M5 3h14v3.6H9v3.5h8.4v3.6H9v3.7h10V21H5z" fill="url(#markGrad2)"/>
+        </svg>
+      </div>
+
+      <h1 class="launcher-title" id="launcher-title">
+        EXBER <span class="launcher-mod">(SynapseZ Mod)</span>
+        <span class="launcher-version">v1.0.8</span>
+      </h1>
+
+      <p class="launcher-lead" id="launcher-lead">Jendela ditutup. Script dan pengaturan tetap tersimpan.</p>
+      <p class="launcher-note">Editor Luau, Script Hub, dan console jalan di browser ini.</p>
+
+      <button type="button" class="act launcher-go" id="btn-relaunch">Jalankan EXBER</button>
+
+      <p class="launcher-hint">
+        Tekan <kbd>Enter</kbd> untuk membuka
+        <span id="launcher-session"></span>
+      </p>
     </div>
   </div>
 
@@ -1589,7 +1690,23 @@ button:disabled { cursor: not-allowed; }
 
     var lines = code.split("\n").length;
     log("info", "Execute: " + (doc ? doc.name : "script") + " (" + lines + " baris) dikirim ke scheduler.");
-    toast("Script dikirim");
+
+    if (!window.exber) {
+      toast("Script dikirim (demo)");
+      return;
+    }
+
+    window.exber.execute(code).then(function (res) {
+      if (!res || !res.ok) {
+        log("error", "Execute gagal: " + ((res && res.error) || "tidak diketahui"));
+        toast("Execute gagal");
+        return;
+      }
+      toast("Script dikirim");
+    }).catch(function (err) {
+      log("error", "Execute error: " + err.message);
+      toast("Execute error");
+    });
   }
 
   function save_file() {
@@ -1690,6 +1807,7 @@ button:disabled { cursor: not-allowed; }
       state.attached = false;
       render_status();
       ensure_console();
+      if (window.exber) window.exber.detach();
       log("info", "Detach: sesi diakhiri, status kembali tidak terhubung.");
       toast("Detached");
       return;
@@ -1699,26 +1817,50 @@ button:disabled { cursor: not-allowed; }
     var btn = $("btn-attach");
     btn.disabled = true;
     ensure_console();
+    log("info", "Attach: mencari proses RobloxPlayerBeta.");
 
-    var steps = [
-      ["info", "Attach: mencari proses RobloxPlayerBeta."],
-      ["info", "Attach: membuka handle proses."],
-      ["info", "Attach: menyiapkan loader dan alokasi memori."],
-      ["info", "Attach: memetakan payload."]
-    ];
+    if (!window.exber) {
+      var steps = [
+        ["info", "Attach: membuka handle proses."],
+        ["info", "Attach: menyiapkan loader dan alokasi memori."],
+        ["info", "Attach: memetakan payload."]
+      ];
 
-    steps.forEach(function (step, i) {
-      setTimeout(function () { log(step[0], step[1]); }, 240 * (i + 1));
-    });
+      steps.forEach(function (step, i) {
+        setTimeout(function () { log(step[0], step[1]); }, 240 * (i + 1));
+      });
 
-    setTimeout(function () {
-      state.attached = true;
+      setTimeout(function () {
+        state.attached = true;
+        attaching = false;
+        btn.disabled = false;
+        render_status();
+        log("warn", "Attach demo: halaman ini dibuka di browser, bukan host Electron.");
+        toast("Terhubung (demo)");
+      }, 240 * steps.length + 200);
+      return;
+    }
+
+    window.exber.attach().then(function (res) {
       attaching = false;
       btn.disabled = false;
+
+      if (!res || !res.ok) {
+        log("error", "Attach gagal: " + ((res && res.error) || "tidak diketahui"));
+        toast("Attach gagal");
+        return;
+      }
+
+      state.attached = true;
       render_status();
-      log("ok", "Attach selesai. Status: terhubung.");
+      log("ok", "Attach selesai. PID " + res.pid + ". Status: terhubung.");
       toast("Terhubung");
-    }, 240 * steps.length + 200);
+    }).catch(function (err) {
+      attaching = false;
+      btn.disabled = false;
+      log("error", "Attach error: " + err.message);
+      toast("Attach error");
+    });
   }
 
   /* ---------------------------------------------------------- dialogs */
@@ -1931,6 +2073,18 @@ button:disabled { cursor: not-allowed; }
 
   /* ------------------------------------------------------ window chrome */
 
+  function launcher_session_text() {
+    return state.docs.length + " tab, " + state.files.length + " file tersimpan";
+  }
+
+  function launcher_show() {
+    $("launcher-session").textContent = launcher_session_text();
+    $("window").inert = true;
+    $("dock").hidden = true;
+    $("launcher").hidden = false;
+    $("btn-relaunch").focus();
+  }
+
   function window_minimize() {
     $("window").hidden = true;
     $("dock").hidden = false;
@@ -1939,17 +2093,19 @@ button:disabled { cursor: not-allowed; }
 
   function window_restore() {
     $("window").hidden = false;
+    $("window").inert = false;
     $("dock").hidden = true;
     $("launcher").hidden = true;
     editor_refresh();
     editor_focus();
+    toast("EXBER siap. Ctrl+Enter untuk execute.");
   }
 
   function window_close() {
+    doc_flush();
+    store_write();
     $("window").hidden = true;
-    $("dock").hidden = true;
-    $("launcher").hidden = false;
-    $("btn-relaunch").focus();
+    launcher_show();
   }
 
   function window_max_toggle() {
@@ -2098,6 +2254,8 @@ button:disabled { cursor: not-allowed; }
     document.addEventListener("keydown", function (event) {
       var ctrl = event.ctrlKey || event.metaKey;
       if (!ctrl) return;
+      /* The start screen owns the keyboard until the app is opened. */
+      if (!$("launcher").hidden) return;
 
       if (event.key === "Enter") {
         event.preventDefault();
@@ -2140,11 +2298,28 @@ button:disabled { cursor: not-allowed; }
     update_cursor_pos();
 
     log("info", "EXBER (SynapseZ Mod) v1.0.8 siap.");
-    log("info", "Alur attach dan execute disimulasikan. Tidak ada injeksi nyata dari halaman ini.");
+
+    if (window.exber) {
+      log("info", "Host desktop aktif. Klik Attach untuk inject payload ke Roblox.");
+      window.exber.onOutput(function (msg) {
+        var kind = msg.level === "error" ? "error"
+                 : msg.level === "warn" ? "warn"
+                 : msg.level === "print" ? "ok" : "info";
+        ensure_console();
+        log(kind, msg.text);
+      });
+      window.exber.onStatus(function (s) {
+        state.attached = !!s.ready;
+        render_status();
+      });
+    } else {
+      log("info", "Alur attach dan execute disimulasikan. Tidak ada injeksi nyata dari halaman ini.");
+    }
+
     log("info", "Ctrl+Enter execute, Ctrl+S simpan, Ctrl+O buka file, Ctrl+` console.");
 
-    editor_focus();
     store_write();
+    launcher_show();
 
     /* keep GM_* style APIs untouched: no network calls anywhere in this page */
   }

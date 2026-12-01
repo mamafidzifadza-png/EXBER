@@ -40,19 +40,32 @@ cmake .. -G "Visual Studio 17 2022" -A x64
 cmake --build . --config Release
 ```
 
-**Output:** `build/injector.exe` + `build/payload.dll`
+**Output:** `build/Release/exber_injector.exe`, `build/Release/exber_payload.dll`, `build/Release/exber_host.exe`, `build/Release/ui.html`
 
 ## Usage
 
+### Desktop UI (recommended)
+
+```
+exber_host.exe
+```
+
+Letakkan `exber_host.exe`, `ui.html`, dan `exber_payload.dll` di folder yang sama.
+Host akan meminta elevasi (UAC), membuka window EXBER, lalu tombol **Attach**
+menjalankan injector dan menyambung ke named pipe payload. Butuh
+Microsoft Edge WebView2 Runtime (sudah terpasang di Windows 10/11 modern).
+
+### CLI injector
+
 ```bat
 # Inject ke Roblox yang sudah berjalan (Manual Map)
-injector.exe payload.dll
+exber_injector.exe exber_payload.dll
 
 # Tunggu Roblox launch, lalu auto-inject
-injector.exe payload.dll --wait
+exber_injector.exe exber_payload.dll --wait
 
 # Mode LoadLibrary (untuk debugging)
-injector.exe payload.dll --ll
+exber_injector.exe exber_payload.dll --ll
 ```
 
 ## Roadmap Komponen
