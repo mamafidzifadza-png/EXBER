@@ -13,7 +13,21 @@ if(MSVC)
     add_compile_options(/W4 /MP /Ox /GS- /EHsc /wd4100 /wd4201 /wd4996)
 endif()
 
-# ── Injector ──────────────────────────────────────────────────────────────────
+# ── External core (level 3: no injection, no DLL) ─────────────────────────────
+add_library(exber_core STATIC
+    rbx/process.cpp
+    rbx/memory.cpp
+    rbx/pattern.cpp
+    rbx/offsets.cpp
+)
+target_include_directories(exber_core PUBLIC include)
+target_link_libraries(exber_core PUBLIC kernel32 psapi version)
+
+# ── Probe (attach diagnostics, console) ──────────────────────────────────────
+add_executable(exber_probe tools/probe.cpp)
+target_link_libraries(exber_probe PRIVATE exber_core)
+
+# ── Injector (legacy, kept for reference) ────────────────────────────────────
 add_executable(exber_injector
     injector/main.cpp
     injector/injector.cpp
@@ -69,19 +83,31 @@ endif()
 
 add_executable(exber_host WIN32
     host/main.cpp
-    injector/injector.cpp
-    injector/process.cpp
-    payload/ipc/pipe_server.cpp
 )
 target_include_directories(exber_host PRIVATE
     include
     "${WEBVIEW2_DIR}/build/native/include"
 )
 target_link_libraries(exber_host PRIVATE
+    exber_core
     "${WEBVIEW2_DIR}/build/native/x64/WebView2LoaderStatic.lib"
     kernel32 user32 advapi32 psapi ntdll shell32 shlwapi ole32 oleaut32 version
 )
-add_dependencies(exber_host exber_payload)
+
+if(EXISTS "${CMAKE_SOURCE_DIR}/offsets.json")
+    add_custom_command(TARGET exber_host POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy
+            "${CMAKE_SOURCE_DIR}/offsets.json"
+            "$<TARGET_FILE_DIR:exber_host>/offsets.json"
+        COMMENT "Copying offsets.json into host output folder"
+    )
+    add_custom_command(TARGET exber_probe POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy
+            "${CMAKE_SOURCE_DIR}/offsets.json"
+            "$<TARGET_FILE_DIR:exber_probe>/offsets.json"
+        COMMENT "Copying offsets.json into probe output folder"
+    )
+endif()
 
 if(EXBER_UI_HTML)
     add_custom_command(TARGET exber_host POST_BUILD
@@ -94,7 +120,7 @@ else()
     message(WARNING "EXBER UI html not found; exber_host will start without ui.html")
 endif()
 
-set_target_properties(exber_injector exber_payload exber_host PROPERTIES
+set_target_properties(exber_injector exber_payload exber_host exber_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/build"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/build"
 )

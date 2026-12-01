@@ -2,8 +2,11 @@
 //  EXBER desktop host — Win32 window + WebView2
 //
 //  The window is a thin shell: it renders "EXBER — Script Hub UI.html" in a
-//  WebView2 control and forwards the page's window.exber calls to the injector
-//  and the payload's named pipe.
+//  WebView2 control and forwards the page's window.exber calls to the external
+//  Roblox client.
+//
+//  Attach is external only: no DLL, no remote thread, no code inside Roblox.
+//  We open the process for memory access and keep a handle for later stages.
 //
 //    JS  → host : { kind:"req", id, op:"attach"|"detach"|"execute", code? }
 //    host → JS  : { kind:"reply", id, ok, pid, error }
@@ -18,18 +21,22 @@
 #include <wrl.h>
 #include <WebView2.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cwchar>
 #include <filesystem>
+#include <fstream>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 
-#include "injector.hpp"
-#include "ipc/pipe_server.hpp"
+#include "rbx/memory.hpp"
+#include "rbx/offsets.hpp"
+#include "rbx/process.hpp"
 
 using namespace Microsoft::WRL;
 
@@ -64,38 +71,52 @@ ComPtr<ICoreWebView2Environment>    g_env;
 ComPtr<ICoreWebView2Controller>     g_controller;
 ComPtr<ICoreWebView2>               g_webview;
 
-IPC::PipeClient      g_pipe;
-std::mutex           g_pipeMtx;
-std::atomic<bool>    g_attached{ false };
-std::atomic<bool>    g_attaching{ false };
-std::atomic<int>     g_pendingExec{ 0 };
-std::atomic<int>     g_nextExecId{ 1 };
-std::atomic<DWORD>   g_robloxPid{ 0 };
-std::filesystem::path g_dllPath;
+std::mutex              g_processMtx;
+std::unique_ptr<Rbx::Process> g_process;
+std::atomic<bool>       g_attached{ false };
+std::atomic<bool>       g_attaching{ false };
+std::atomic<DWORD>      g_robloxPid{ 0 };
+
+std::mutex              g_logMtx;
+std::ofstream           g_log;
+
+// ── logging ─────────────────────────────────────────────────────────────────
+
+void LogLine(const std::string& level, const std::string& text) {
+    std::lock_guard<std::mutex> lock(g_logMtx);
+    if (!g_log.is_open()) return;
+
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+
+    char stamp[32] = {};
+    sprintf_s(stamp, "%02u:%02u:%02u.%03u", now.wHour, now.wMinute, now.wSecond,
+              now.wMilliseconds);
+
+    g_log << stamp << " [" << level << "] " << text << '\n';
+    g_log.flush();
+}
+
+void InitLog() {
+    wchar_t tempPath[MAX_PATH] = {};
+    DWORD   length = GetTempPathW(MAX_PATH, tempPath);
+    if (length == 0) return;
+
+    std::filesystem::path path = std::filesystem::path(tempPath) / L"exber-host.log";
+
+    std::error_code ec;
+    if (std::filesystem::exists(path, ec) && std::filesystem::file_size(path, ec) > 2u * 1024u * 1024u)
+        std::filesystem::remove(path, ec);
+
+    std::lock_guard<std::mutex> lock(g_logMtx);
+    g_log.open(path, std::ios::app);
+    if (g_log.is_open()) {
+        g_log << "\n=== EXBER host start ===\n";
+        g_log.flush();
+    }
+}
 
 // ── small string helpers ────────────────────────────────────────────────────
-
-std::string WideToUtf8(const wchar_t* wide) {
-    if (!wide) return {};
-    int len = WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
-    if (len <= 0) return {};
-    std::string out;
-    out.resize(static_cast<size_t>(len));
-    WideCharToMultiByte(CP_UTF8, 0, wide, -1, out.data(), len, nullptr, nullptr);
-    out.resize(static_cast<size_t>(len - 1));
-    return out;
-}
-
-std::wstring Utf8ToWide(const std::string& text) {
-    if (text.empty()) return {};
-    int len = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
-                                  nullptr, 0);
-    if (len <= 0) return {};
-    std::wstring out(static_cast<size_t>(len), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
-                        out.data(), len);
-    return out;
-}
 
 std::string JsonEscape(const std::string& text) {
     std::string out;
@@ -109,8 +130,9 @@ std::string JsonEscape(const std::string& text) {
             case '\t': out += "\\t";  break;
             default:
                 if (static_cast<unsigned char>(c) < 0x20) {
-                    char buf[8];
-                    sprintf_s(buf, "\\u%04x", static_cast<unsigned>(static_cast<unsigned char>(c)));
+                    char buf[8] = {};
+                    sprintf_s(buf, "\\u%04x",
+                              static_cast<unsigned>(static_cast<unsigned char>(c)));
                     out += buf;
                 } else {
                     out += c;
@@ -131,15 +153,48 @@ int ParseIntKey(const std::string& json, const char* key) {
     return std::atoi(json.c_str() + pos);
 }
 
+// Reads a string value for a flat JSON key.
+std::string ParseStringKey(const std::string& json, const char* key) {
+    std::string needle = std::string("\"") + key + "\":\"";
+    size_t pos = json.find(needle);
+    if (pos == std::string::npos) return {};
+    pos += needle.size();
+
+    std::string value;
+    bool escaped = false;
+    while (pos < json.size()) {
+        char c = json[pos++];
+        if (escaped) {
+            switch (c) {
+                case '"':  value += '"';  break;
+                case '\\': value += '\\'; break;
+                case 'n':  value += '\n'; break;
+                case 'r':  value += '\r'; break;
+                case 't':  value += '\t'; break;
+                default:   value += c;    break;
+            }
+            escaped = false;
+        } else if (c == '\\') {
+            escaped = true;
+        } else if (c == '"') {
+            break;
+        } else {
+            value += c;
+        }
+    }
+    return value;
+}
+
 // ── host → page pushes (any thread) ─────────────────────────────────────────
 
 void PostJsonToWeb(const std::string& json) {
     if (!g_webview) return;
-    std::wstring wide = Utf8ToWide(json);
+    std::wstring wide = Rbx::WideFromUtf8(json);
     g_webview->PostWebMessageAsJson(wide.c_str());
 }
 
 void PushOutput(const std::string& level, const std::string& text) {
+    LogLine(level, text);
     if (!g_hwnd) return;
     auto* msg = new OutputMsg{ level, text };
     if (!PostMessageW(g_hwnd, WM_EXBER_OUTPUT, 0, reinterpret_cast<LPARAM>(msg)))
@@ -154,6 +209,9 @@ void PushStatus(bool ready, DWORD pid) {
 }
 
 void Reply(int id, bool ok, DWORD pid, const std::string& error) {
+    LogLine(ok ? "reply" : "error",
+            std::string(ok ? "ok" : "fail") + " id=" + std::to_string(id) +
+            (error.empty() ? "" : " : " + error));
     if (!g_hwnd || id == 0) return;
     auto* msg = new ReplyMsg{ id, ok, pid, error };
     if (!PostMessageW(g_hwnd, WM_EXBER_REPLY, 0, reinterpret_cast<LPARAM>(msg)))
@@ -168,6 +226,10 @@ void FinishAttach(int reqId, bool ok, DWORD pid, const std::string& error) {
     Reply(reqId, ok, pid, error);
 }
 
+std::string DescribeModule(const Rbx::ModuleInfo& module) {
+    return Rbx::Hex(module.base) + " (" + std::to_string(module.size / 1024) + " KiB)";
+}
+
 void StartAttach(int reqId) {
     if (g_attached.load()) {
         Reply(reqId, true, g_robloxPid.load(), "");
@@ -178,58 +240,50 @@ void StartAttach(int reqId) {
         return;
     }
 
-    std::filesystem::path dllPath = g_dllPath;
-
-    std::thread([reqId, dllPath]() {
-        DWORD pid = RbxExecutor::ProcessHelper::FindPID(L"RobloxPlayerBeta.exe");
+    std::thread([reqId]() {
+        DWORD pid = Rbx::FindProcessId(L"RobloxPlayerBeta.exe");
         if (pid == 0) {
             FinishAttach(reqId, false, 0,
                          "RobloxPlayerBeta.exe tidak berjalan. Buka Roblox dulu.");
             return;
         }
 
-        std::error_code ec;
-        if (dllPath.empty() || !std::filesystem::exists(dllPath, ec)) {
+        PushOutput("info", "Attach: PID " + std::to_string(pid) + ", membuka proses...");
+
+        auto process = std::make_unique<Rbx::Process>();
+        if (!process->AttachPid(pid)) {
             FinishAttach(reqId, false, 0,
-                         "exber_payload.dll tidak ditemukan di folder aplikasi.");
+                         "Gagal membuka proses: " + Rbx::Utf8FromWide(process->LastError()));
             return;
         }
 
-        PushOutput("info", "Attach: PID " + std::to_string(pid) + ", memetakan payload...");
-
-        RbxExecutor::InjectorConfig cfg;
-        cfg.method        = RbxExecutor::InjectionMethod::ManualMap;
-        cfg.eraseHeaders  = true;
-        cfg.randomizeBase = true;
-        cfg.unlinkModule  = true;
-        cfg.callDllMain   = true;
-        cfg.timeout       = 8000;
-
-        RbxExecutor::Injector injector(cfg);
-        injector.SetStatusCallback([](const std::string& msg) {
-            PushOutput("info", msg);
-        });
-
-        RbxExecutor::InjectResult result = injector.Inject(pid, dllPath);
-        if (!result.success) {
-            FinishAttach(reqId, false, 0, "Inject gagal: " + result.message);
+        Rbx::ModuleInfo module = process->MainModule();
+        if (module.base == 0 || module.size == 0) {
+            FinishAttach(reqId, false, 0,
+                         "Tidak bisa membaca daftar module Roblox. Jalankan sebagai Administrator.");
             return;
         }
 
-        PushOutput("ok", "Payload terpasang. Menunggu pipe...");
+        Rbx::Memory memory(process->Handle());
+        uint16_t    dosMagic = 0;
+        if (!memory.Read(module.base, dosMagic)) {
+            FinishAttach(reqId, false, 0,
+                         "Tidak bisa membaca memori Roblox. Coba jalankan EXBER sebagai Administrator.");
+            return;
+        }
+        if (dosMagic != IMAGE_DOS_SIGNATURE) {
+            FinishAttach(reqId, false, 0,
+                         "Header module Roblox tidak valid (bukan MZ). Proses mungkin sedang keluar.");
+            return;
+        }
 
-        bool connected = false;
+        std::wstring version = process->Version();
+        std::string  versionText = version.empty() ? "versi tidak terbaca" : Rbx::Utf8FromWide(version);
+
         {
-            std::lock_guard<std::mutex> lock(g_pipeMtx);
-            g_pipe.Disconnect();
-            connected = g_pipe.Connect(pid, 15000);
-            if (connected) g_pipe.StartReceiving();
-        }
-
-        if (!connected) {
-            FinishAttach(reqId, false, 0,
-                         "Inject sukses tapi pipe tidak muncul. Cek log payload.");
-            return;
+            std::lock_guard<std::mutex> lock(g_processMtx);
+            if (g_process) g_process->Detach();
+            g_process = std::move(process);
         }
 
         g_robloxPid = pid;
@@ -238,7 +292,9 @@ void StartAttach(int reqId) {
 
         Reply(reqId, true, pid, "");
         PushStatus(true, pid);
-        PushOutput("ok", "Terhubung ke payload di PID " + std::to_string(pid) + ".");
+        PushOutput("ok", "Terhubung ke Roblox PID " + std::to_string(pid) + " — " + versionText +
+                         ", base " + DescribeModule(module) + ".");
+        PushOutput("info", "Mode external: tidak ada DLL atau thread di dalam Roblox.");
     }).detach();
 }
 
@@ -252,73 +308,39 @@ void StartExecute(int reqId, const std::string& code) {
         return;
     }
 
-    std::lock_guard<std::mutex> lock(g_pipeMtx);
-    if (!g_pipe.IsConnected()) {
-        Reply(reqId, false, 0, "Pipe tidak terhubung.");
-        return;
-    }
-
-    int previous = g_pendingExec.exchange(reqId);
-    if (previous) Reply(previous, false, 0, "Dibatalkan oleh eksekusi baru.");
-
-    if (!g_pipe.SendExecute(code)) {
-        g_pendingExec.store(0);
-        Reply(reqId, false, 0, "Gagal mengirim script ke payload.");
-    }
+    // Execution needs the corescript stage (offset resolution + bytecode write).
+    // Attach itself is already real, so report the missing stage plainly.
+    Reply(reqId, false, 0,
+          "Tahap eksekusi belum aktif: attach external sudah nyata, penulisan bytecode "
+          "ke corescript menyusul.");
 }
 
 void DoDetach(int reqId) {
     g_attached = false;
-    int pending = g_pendingExec.exchange(0);
 
-    std::thread([reqId, pending]() {
-        {
-            std::lock_guard<std::mutex> lock(g_pipeMtx);
-            g_pipe.Disconnect();
-        }
-        g_robloxPid = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_processMtx);
+        if (g_process) g_process->Detach();
+    }
 
-        if (pending) Reply(pending, false, 0, "Detached");
-        Reply(reqId, true, 0, "");
-        PushStatus(false, 0);
-        PushOutput("info", "Detach: koneksi pipe ditutup.");
-    }).detach();
+    g_robloxPid = 0;
+    Reply(reqId, true, 0, "");
+    PushStatus(false, 0);
+    PushOutput("info", "Detach: handle proses ditutup.");
 }
 
 void HandleWebMessage(const std::string& raw) {
     int id = ParseIntKey(raw, "id");
-    std::string op = IPC::JsonParser::GetString(raw, "op");
+    std::string op = ParseStringKey(raw, "op");
 
     if (op == "attach") {
         StartAttach(id);
     } else if (op == "detach") {
         DoDetach(id);
     } else if (op == "execute") {
-        StartExecute(id, IPC::JsonParser::GetString(raw, "code"));
+        StartExecute(id, ParseStringKey(raw, "code"));
     } else {
         Reply(id, false, 0, "Operasi tidak dikenal: " + op);
-    }
-}
-
-// ── payload pipe → host ─────────────────────────────────────────────────────
-
-void OnPipeMessage(const std::string& type, const std::string& json) {
-    if (type == "output") {
-        std::string text  = IPC::JsonParser::GetString(json, "text");
-        std::string level = IPC::JsonParser::GetString(json, "level");
-        if (level.empty()) level = "info";
-        PushOutput(level, text);
-    } else if (type == "status") {
-        bool ready = json.find("\"ready\":true") != std::string::npos;
-        DWORD pid  = static_cast<DWORD>(ParseIntKey(json, "pid"));
-        if (ready) g_attached = true;
-        PushStatus(ready, pid);
-    } else if (type == "exec_result") {
-        int id = g_pendingExec.exchange(0);
-        if (id == 0) return;
-        bool ok = json.find("\"success\":true") != std::string::npos;
-        std::string error = IPC::JsonParser::GetString(json, "error");
-        Reply(id, ok, 0, error);
     }
 }
 
@@ -446,7 +468,7 @@ void InitWebView(HWND hwnd, const std::filesystem::path& uiPath) {
                                         LPWSTR raw = nullptr;
                                         if (SUCCEEDED(args->TryGetWebMessageAsString(&raw)) &&
                                             raw) {
-                                            HandleWebMessage(WideToUtf8(raw));
+                                            HandleWebMessage(Rbx::Utf8FromWide(raw));
                                             CoTaskMemFree(raw);
                                         }
                                         return S_OK;
@@ -490,6 +512,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 g_controller->put_Bounds(bounds);
             }
             return 0;
+
+        case WM_GETMINMAXINFO: {
+            auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
+            info->ptMinTrackSize.x = 720;
+            info->ptMinTrackSize.y = 560;
+            return 0;
+        }
 
         case WM_EXBER_OUTPUT: {
             auto* m = reinterpret_cast<OutputMsg*>(lParam);
@@ -542,8 +571,9 @@ bool CommandLineHas(const wchar_t* needle) {
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     SetProcessDPIAware();
+    InitLog();
 
-    if (!CommandLineHas(L"--elevated") && !RbxExecutor::ProcessHelper::IsElevated()) {
+    if (!CommandLineHas(L"--elevated") && !Rbx::IsElevated()) {
         wchar_t exe[MAX_PATH] = {};
         if (GetModuleFileNameW(nullptr, exe, MAX_PATH) > 0) {
             SHELLEXECUTEINFOW sei{};
@@ -567,12 +597,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     GetModuleFileNameW(nullptr, exePath, MAX_PATH);
     std::filesystem::path exeDir = std::filesystem::path(exePath).parent_path();
 
-    g_dllPath = exeDir / L"exber_payload.dll";
     std::filesystem::path uiPath = exeDir / L"ui.html";
-
-    g_pipe.SetMessageCallback([](const std::string& type, const std::string& json) {
-        OnPipeMessage(type, json);
-    });
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -584,15 +609,25 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     if (!RegisterClassExW(&wc)) return 1;
 
-    int width = 1280;
-    int height = 800;
-    int screenW = GetSystemMetrics(SM_CXSCREEN);
-    int screenH = GetSystemMetrics(SM_CYSCREEN);
+    // Square client area on first launch, shrunk to the work area when needed.
+    RECT workArea{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
+    const int workWidth  = workArea.right - workArea.left;
+    const int workHeight = workArea.bottom - workArea.top;
+
+    int side = (std::min)(900, (std::min)(workWidth - 80, workHeight - 80));
+    if (side < 640) side = 640;
+
+    RECT frame{ 0, 0, side, side };
+    AdjustWindowRectEx(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0);
+    const int windowWidth  = frame.right - frame.left;
+    const int windowHeight = frame.bottom - frame.top;
+    const int windowX = workArea.left + (workWidth - windowWidth) / 2;
+    const int windowY = workArea.top + (workHeight - windowHeight) / 2;
 
     g_hwnd = CreateWindowExW(0, kWindowClass, kWindowTitle,
                              WS_OVERLAPPEDWINDOW,
-                             (screenW - width) / 2, (screenH - height) / 2,
-                             width, height,
+                             windowX, windowY, windowWidth, windowHeight,
                              nullptr, nullptr, hInstance, nullptr);
     if (!g_hwnd) return 1;
 
@@ -616,8 +651,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     }
 
     {
-        std::lock_guard<std::mutex> lock(g_pipeMtx);
-        g_pipe.Disconnect();
+        std::lock_guard<std::mutex> lock(g_processMtx);
+        if (g_process) g_process->Detach();
     }
 
     if (g_controller) g_controller->Close();

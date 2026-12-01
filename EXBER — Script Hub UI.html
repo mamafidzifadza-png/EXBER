@@ -120,6 +120,12 @@ button:disabled { cursor: not-allowed; }
   color: var(--text-mute);
   white-space: nowrap;
 }
+/* Host mode moves the status node into the action bar; the spacer already
+   pushes it right, so it only needs tighter padding there. */
+#actionbar .status {
+  margin-left: 2px;
+  padding: 0 8px;
+}
 .dot {
   width: 7px;
   height: 7px;
@@ -2303,7 +2309,23 @@ button:disabled { cursor: not-allowed; }
       var demoBadge = document.querySelector(".demo-badge");
       if (demoBadge) demoBadge.hidden = true;
 
-      log("info", "Host desktop aktif. Klik Attach untuk inject payload ke Roblox.");
+      /* The OS title bar already owns minimize/maximize/close in host mode, so
+         the page's fake one would double up. Keep the status node by moving it
+         into the action bar. */
+      var statusNode = document.querySelector("#titlebar .status");
+      if (statusNode && $("actionbar")) {
+        $("actionbar").insertBefore(statusNode, $("btn-files"));
+      }
+      if ($("titlebar")) $("titlebar").style.display = "none";
+
+      $("launcher-lead").textContent = "Script dan pengaturan tersimpan otomatis di PC ini.";
+      var launcherNote = document.querySelector(".launcher-note");
+      if (launcherNote) {
+        launcherNote.textContent =
+          "Editor Luau, Script Hub, dan console berjalan di aplikasi ini.";
+      }
+
+      log("info", "Host desktop aktif. Klik Attach untuk terhubung ke Roblox.");
       window.exber.onOutput(function (msg) {
         var kind = msg.level === "error" ? "error"
                  : msg.level === "warn" ? "warn"

@@ -1,78 +1,124 @@
-# RbxExecutor — Injector Core
+# EXBER — External Roblox Executor
 
-Executor Roblox level tinggi mirip Synapse Z. Project ini dibangun modular — setiap komponen dikerjakan terpisah.
+Executor Roblox dengan pendekatan **external**: tidak ada DLL, tidak ada remote
+thread, dan tidak ada kode yang dijalankan di dalam proses Roblox. Semua akses
+dilakukan dari proses EXBER sendiri lewat `ReadProcessMemory` / `WriteProcessMemory`
+(atau `Nt*` equivalent).
 
-## Struktur Project
+Pendekatan ini setara level 3–4 (thread identity CoreScript), bukan level 8.
+Trade-off-nya: tidak bisa menembus Hyperion, tapi juga tidak perlu menembusnya.
+
+## Arsitektur
 
 ```
-roblox-executor/
-├── include/
-│   ├── injector.hpp      ← Header utama (class + struct definitions)
-│   └── shellcode.hpp     ← PIC loader stub (dieksekusi di proses target)
-├── injector/
-│   ├── main.cpp          ← CLI entry point
-│   ├── injector.cpp      ← Core injection logic (LoadLibrary + Manual Map)
-│   └── process.cpp       ← Process utilities (FindPID, OpenTarget, dll)
-├── payload/
-│   └── dllmain.cpp       ← Payload DLL skeleton (diinject ke Roblox)
-└── CMakeLists.txt        ← Build config
+exber_host.exe (Win32 + WebView2)
+   │  window.exber  ←→  bridge JS
+   │
+   ├── rbx::Process   cari + buka RobloxPlayerBeta.exe
+   ├── rbx::Memory    read/write/alloc/protect ke proses target
+   ├── rbx::Scanner   AOB scan di image Roblox
+   └── rbx::OffsetStore  offsets.json per versi Roblox
+
+exber_probe.exe  diagnosa attach dari console (tanpa UI)
 ```
 
-## Injection Methods
+Tahap eksekusi (menulis bytecode ke ModuleScript `en-us`) belum aktif. Attach,
+pembacaan memori, dan pattern scan sudah nyata dan bisa diverifikasi.
 
-| Method | Stealth | Kecepatan | Notes |
-|--------|---------|-----------|-------|
-| `LoadLibrary` | ★☆☆ | Cepat | Debug only, mudah dideteksi |
-| `ManualMap` | ★★★ | Sedang | Tidak muncul di module list, header dierase |
-| `ThreadHijack` | ★★★ | Sedang | Tidak buat thread baru |
+## Struktur
+
+```
+include/
+├── rbx/
+│   ├── process.hpp      proses + module + versi
+│   ├── memory.hpp       read/write/alloc/protect
+│   ├── pattern.hpp      AOB pattern + scanner
+│   └── offsets.hpp      offset store per versi
+rbx/
+├── process.cpp
+├── memory.cpp
+├── pattern.cpp
+└── offsets.cpp
+host/main.cpp            window + WebView2 + bridge (external only)
+tools/probe.cpp          CLI diagnosa
+injector/, payload/      jalur internal lama (frozen, tidak dipakai host)
+offsets.json             offset per versi Roblox
+```
 
 ## Build
 
-**Requirements:**
-- Visual Studio 2022 (dengan C++ Desktop Development workload)
-- Windows SDK 10.0+
-- CMake 3.20+
+Butuh Visual Studio 2022 (Desktop C++), Windows SDK, CMake 3.20+.
 
 ```bat
-mkdir build
-cd build
-cmake .. -G "Visual Studio 17 2022" -A x64
-cmake --build . --config Release
+cmake -B build -A x64 -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
 ```
 
-**Output:** `build/Release/exber_injector.exe`, `build/Release/exber_payload.dll`, `build/Release/exber_host.exe`, `build/Release/ui.html`
+Output: `build/Release/exber_host.exe`, `exber_probe.exe`, `ui.html`,
+`offsets.json`.
 
-## Usage
+## Pemakaian
 
-### Desktop UI (recommended)
+### UI desktop
 
 ```
 exber_host.exe
 ```
 
-Letakkan `exber_host.exe`, `ui.html`, dan `exber_payload.dll` di folder yang sama.
-Host akan meminta elevasi (UAC), membuka window EXBER, lalu tombol **Attach**
-menjalankan injector dan menyambung ke named pipe payload. Butuh
-Microsoft Edge WebView2 Runtime (sudah terpasang di Windows 10/11 modern).
+Letakkan `exber_host.exe`, `ui.html`, dan `offsets.json` di folder yang sama.
+Host meminta elevasi (UAC), lalu tombol **Attach** membuka proses Roblox.
 
-### CLI injector
+### Probe (diagnosa)
 
 ```bat
-# Inject ke Roblox yang sudah berjalan (Manual Map)
-exber_injector.exe exber_payload.dll
+:: cek attach + baca memori
+exber_probe.exe
 
-# Tunggu Roblox launch, lalu auto-inject
-exber_injector.exe exber_payload.dll --wait
+:: scan AOB di image Roblox
+exber_probe.exe --pattern "48 8B 05 ? ? ? ? 48 85 C0"
 
-# Mode LoadLibrary (untuk debugging)
-exber_injector.exe exber_payload.dll --ll
+:: target PID tertentu
+exber_probe.exe --pid 1234
 ```
 
-## Roadmap Komponen
+Probe keluar dengan kode 0 kalau attach dan pembacaan image berhasil.
 
-- [x] **Injector Core** — DLL injection (LoadLibrary + Manual Map + Thread Hijack)
-- [ ] **Luau VM Hook** — Hook Roblox Luau scheduler, task.spawn, getgenv
-- [ ] **UNC Implementation** — 100% Unified Naming Convention functions
-- [ ] **IPC Server** — Named Pipe komunikasi injector ↔ UI
-- [ ] **Script Hub** — UI dengan editor Luau + built-in scripts
-- [ ] **Auto-inject** — Launch Roblox + inject otomatis dengan delay tuning
+## offsets.json
+
+Offset berubah setiap build Roblox, jadi disimpan sebagai data:
+
+```json
+{
+  "default": {
+    "ScriptContextToDataModel": 123456
+  },
+  "0.703.0.7030899": {
+    "ScriptContextToDataModel": 654321
+  }
+}
+```
+
+Pencarian: versi persis → prefix terpanjang → `"default"`. Kunci yang tidak ada
+bukan error; tahap yang membutuhkannya akan melaporkan offset hilang.
+
+## Log
+
+Host menulis `%TEMP%\exber-host.log` (dirotasi di 2 MB). Isinya setiap tahap
+attach, hasil reply, dan semua output yang tampil di console UI. Kalau aplikasi
+tertutup mendadak, file itu yang terakhir ditulis.
+
+## Status
+
+- [x] Attach external (proses, module, versi, akses baca)
+- [x] Pattern scanner + offset store
+- [x] UI host: satu titlebar, window persegi, status di action bar
+- [ ] Resolusi `DataModel` → `ScriptContext` → `RobloxGui.Modules.Locales.en-us`
+- [ ] Tulis bytecode client ke ModuleScript
+- [ ] HTTP loopback untuk execute + output
+- [ ] Implementasi API Lua (getgenv, hookfunction, request, file I/O)
+
+## Jalur lama (frozen)
+
+`injector/` dan `payload/` adalah implementasi internal (manual map + hook Luau)
+dari arsitektur sebelumnya. Masih dibuild supaya referensinya tidak hilang, tapi
+`exber_host.exe` sudah tidak memakainya.
