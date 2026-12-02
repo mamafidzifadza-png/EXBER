@@ -15,6 +15,11 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <cctype>
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -30,6 +35,11 @@ struct Options {
     std::string pattern;
     uintptr_t   readAddress = 0;
     size_t      readSize = 0;
+    uintptr_t   inspectAddress = 0;
+    size_t      inspectSize = 0;
+    uintptr_t   findRef = 0;
+    bool        hasFindRef = false;
+    bool        logSeed = false;
     bool        listModules = false;
 };
 
@@ -46,6 +56,14 @@ Options ParseCommandLine(int argc, wchar_t** argv) {
         } else if (arg == L"--read" && i + 2 < argc) {
             options.readAddress = static_cast<uintptr_t>(_wcstoui64(argv[++i], nullptr, 0));
             options.readSize = static_cast<size_t>(_wcstoui64(argv[++i], nullptr, 0));
+        } else if (arg == L"--inspect" && i + 2 < argc) {
+            options.inspectAddress = static_cast<uintptr_t>(_wcstoui64(argv[++i], nullptr, 0));
+            options.inspectSize = static_cast<size_t>(_wcstoui64(argv[++i], nullptr, 0));
+        } else if (arg == L"--findref" && i + 1 < argc) {
+            options.findRef = static_cast<uintptr_t>(_wcstoui64(argv[++i], nullptr, 0));
+            options.hasFindRef = true;
+        } else if (arg == L"--logseed") {
+            options.logSeed = true;
         }
     }
     return options;
@@ -112,10 +130,178 @@ void DumpMemory(const Rbx::Memory& memory, uintptr_t address, size_t size) {
     }
 }
 
+std::string ReadClassName(const Rbx::Memory& memory, uintptr_t instance) {
+    uintptr_t descriptor = 0;
+    if (!memory.Read(instance + 0x18, descriptor) || descriptor == 0) return {};
+
+    uintptr_t namePtr = 0;
+    if (!memory.Read(descriptor + 0x8, namePtr) || namePtr == 0) return {};
+
+    char raw[32] = {};
+    if (!memory.Read(namePtr, raw, sizeof(raw))) return {};
+
+    size_t len = strnlen(raw, sizeof(raw));
+    if (len == 0 || len == sizeof(raw)) return {};
+    for (size_t i = 0; i < len; ++i) {
+        if (raw[i] < 0x20 || raw[i] > 0x7E) return {};
+    }
+    return std::string(raw, len);
+}
+
+bool IsReadable(const Rbx::Memory& memory, uintptr_t address) {
+    MEMORY_BASIC_INFORMATION info{};
+    if (VirtualQueryEx(memory.Handle(), reinterpret_cast<LPCVOID>(address), &info,
+                       sizeof(info)) == 0)
+        return false;
+    if (info.State != MEM_COMMIT) return false;
+    const DWORD p = info.Protect;
+    if (p & PAGE_GUARD) return false;
+    return p == PAGE_READONLY || p == PAGE_READWRITE || p == PAGE_WRITECOPY ||
+           p == PAGE_EXECUTE_READ || p == PAGE_EXECUTE_READWRITE ||
+           p == PAGE_EXECUTE_WRITECOPY;
+}
+
+// Walks the qwords of an object and reports which ones point at other instances.
+void Inspect(const Rbx::Memory& memory, uintptr_t address, size_t size,
+             uintptr_t imageBase, size_t imageSize) {
+    for (size_t offset = 0; offset + 8 <= size; offset += 8) {
+        uintptr_t value = 0;
+        if (!memory.Read(address + offset, value)) {
+            Line("  +0x%03zX  <unreadable>", offset);
+            return;
+        }
+
+        const char* kind = "?";
+        if (value == 0) {
+            kind = "null";
+        } else if (value >= imageBase && value < imageBase + imageSize) {
+            kind = "image";
+        } else if (IsReadable(memory, value)) {
+            kind = "mem";
+        } else {
+            kind = "bad";
+        }
+
+        std::string name = (value && strcmp(kind, "bad") != 0) ? ReadClassName(memory, value) : std::string();
+        if (!name.empty()) {
+            Line("  +0x%03zX  0x%016llX  %-5s -> \"%s\"", offset,
+                 static_cast<unsigned long long>(value), kind, name.c_str());
+        } else {
+            Line("  +0x%03zX  0x%016llX  %s", offset,
+                 static_cast<unsigned long long>(value), kind);
+        }
+    }
+}
+
+// Looks for qwords equal to value in every readable committed region.
+void FindRefs(const Rbx::Memory& memory, uintptr_t value) {
+    SYSTEM_INFO sys{};
+    GetSystemInfo(&sys);
+
+    uintptr_t address = reinterpret_cast<uintptr_t>(sys.lpMinimumApplicationAddress);
+    const uintptr_t maxAddress =
+        reinterpret_cast<uintptr_t>(sys.lpMaximumApplicationAddress);
+
+    std::vector<uint8_t> buffer(1024 * 1024);
+    size_t hits = 0;
+
+    while (address < maxAddress && hits < 20) {
+        MEMORY_BASIC_INFORMATION info{};
+        if (VirtualQueryEx(memory.Handle(), reinterpret_cast<LPCVOID>(address), &info,
+                           sizeof(info)) == 0)
+            break;
+
+        const uintptr_t regionBase = reinterpret_cast<uintptr_t>(info.BaseAddress);
+        const size_t    regionSize = info.RegionSize;
+
+        const bool readable = info.State == MEM_COMMIT &&
+                              (info.Protect == PAGE_READONLY || info.Protect == PAGE_READWRITE ||
+                               info.Protect == PAGE_WRITECOPY ||
+                               info.Protect == PAGE_EXECUTE_READ ||
+                               info.Protect == PAGE_EXECUTE_READWRITE ||
+                               info.Protect == PAGE_EXECUTE_WRITECOPY);
+
+        if (readable && regionSize <= 256ull * 1024 * 1024) {
+            for (size_t offset = 0; offset < regionSize; offset += buffer.size()) {
+                const size_t chunk = (std::min)(buffer.size(), regionSize - offset);
+                if (!memory.Read(regionBase + offset, buffer.data(), chunk)) continue;
+
+                for (size_t i = 0; i + 8 <= chunk; i += 8) {
+                    uintptr_t candidate = 0;
+                    memcpy(&candidate, buffer.data() + i, sizeof(candidate));
+                    if (candidate == value) {
+                        Line("ref: 0x%016llX", static_cast<unsigned long long>(
+                                                  regionBase + offset + i));
+                        if (++hits >= 20) return;
+                    }
+                }
+            }
+        }
+
+        address = regionBase + regionSize;
+    }
+
+    if (hits == 0) Line("ref: none");
+}
+
+// Roblox logs the DataModel and service pointers at startup; those make good
+// seeds for layout discovery.
+void PrintLogSeeds() {
+    wchar_t local[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH) == 0) {
+        Line("log: LOCALAPPDATA unavailable");
+        return;
+    }
+
+    std::filesystem::path dir = std::filesystem::path(local) / L"Roblox" / L"logs";
+    std::error_code ec;
+    if (!std::filesystem::exists(dir, ec)) {
+        Line("log: %s not found", Rbx::Utf8FromWide(dir.wstring()).c_str());
+        return;
+    }
+
+    std::filesystem::path newest;
+    std::filesystem::file_time_type newestTime{};
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        if (entry.path().extension() != L".log") continue;
+        auto time = entry.last_write_time(ec);
+        if (newest.empty() || time > newestTime) {
+            newest = entry.path();
+            newestTime = time;
+        }
+    }
+
+    if (newest.empty()) {
+        Line("log: no .log files");
+        return;
+    }
+
+    Line("log: %s", Rbx::Utf8FromWide(newest.filename().wstring()).c_str());
+
+    std::ifstream file(newest);
+    if (!file.is_open()) {
+        Line("log: cannot open");
+        return;
+    }
+
+    std::string line;
+    while (std::getline(file, line)) {
+        for (const char* key : { "dm=0x", "this=0x" }) {
+            size_t pos = line.find(key);
+            if (pos == std::string::npos) continue;
+            pos += strlen(key);
+            size_t end = pos;
+            while (end < line.size() && isxdigit(static_cast<unsigned char>(line[end]))) ++end;
+            if (end == pos) continue;
+            Line("seed %s%s", key, line.substr(pos, end - pos).c_str());
+        }
+    }
+}
+
 } // namespace
 
-int wmain(int argc, wchar_t** argv) {
-    SetConsoleOutputCP(CP_UTF8);
+int wmain(int argc, wchar_t** argv) {    SetConsoleOutputCP(CP_UTF8);
     Options options = ParseCommandLine(argc, argv);
 
     Line("EXBER probe — external attach diagnostics");
@@ -198,6 +384,19 @@ int wmain(int argc, wchar_t** argv) {
     if (options.readSize > 0) {
         Line("memory dump:");
         DumpMemory(memory, options.readAddress, options.readSize);
+    }
+
+    if (options.logSeed) PrintLogSeeds();
+
+    if (options.inspectSize > 0) {
+        Line("inspect 0x%016llX (%zu bytes):",
+             static_cast<unsigned long long>(options.inspectAddress), options.inspectSize);
+        Inspect(memory, options.inspectAddress, options.inspectSize, module.base, module.size);
+    }
+
+    if (options.hasFindRef) {
+        Line("findref 0x%016llX:", static_cast<unsigned long long>(options.findRef));
+        FindRefs(memory, options.findRef);
     }
 
     if (!options.pattern.empty()) {
