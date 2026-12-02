@@ -42,6 +42,10 @@ struct Options {
     uintptr_t   childrenOf = 0;
     uintptr_t   nameOf = 0;
     uintptr_t   fakeDataModelOf = 0;
+    uintptr_t   treeOf = 0;
+    int         treeDepth = 3;
+    std::vector<std::string> path;
+    bool        resolve = false;
     bool        logSeed = false;
     bool        listModules = false;
 };
@@ -73,6 +77,24 @@ Options ParseCommandLine(int argc, wchar_t** argv) {
             options.nameOf = static_cast<uintptr_t>(_wcstoui64(argv[++i], nullptr, 0));
         } else if (arg == L"--fakedm" && i + 1 < argc) {
             options.fakeDataModelOf = static_cast<uintptr_t>(_wcstoui64(argv[++i], nullptr, 0));
+        } else if (arg == L"--resolve") {
+            options.resolve = true;
+        } else if (arg == L"--tree" && i + 1 < argc) {
+            options.treeOf = static_cast<uintptr_t>(_wcstoui64(argv[++i], nullptr, 0));
+            if (i + 1 < argc && argv[i + 1][0] != L'-') {
+                options.treeDepth = _wtoi(argv[++i]);
+            }
+        } else if (arg == L"--path" && i + 1 < argc) {
+            std::wstring chain = argv[++i];
+            size_t start = 0;
+            while (start <= chain.size()) {
+                size_t comma = chain.find(L',', start);
+                if (comma == std::wstring::npos) comma = chain.size();
+                std::wstring part = chain.substr(start, comma - start);
+                if (!part.empty()) options.path.push_back(Rbx::Utf8FromWide(part));
+                if (comma == chain.size()) break;
+                start = comma + 1;
+            }
         }
     }
     return options;
@@ -477,9 +499,164 @@ void FindFakeDataModel(const Rbx::Memory& memory, uintptr_t dataModel,
     }
 }
 
+// ── 0.749 instance layout (discovered with this tool) ───────────────────────
+constexpr uintptr_t kOffsetName       = 0x68;
+constexpr uintptr_t kOffsetChildren   = 0x70;
+constexpr uintptr_t kOffsetParent     = 0x60;
+constexpr uintptr_t kOffsetDescriptor = 0x18;
+
+std::string ReadName(const Rbx::Memory& memory, uintptr_t instance) {
+    uintptr_t stringObject = 0;
+    if (!memory.Read(instance + kOffsetName, stringObject) || stringObject == 0) return {};
+    return ReadRbxString(memory, stringObject);
+}
+
+std::vector<uintptr_t> ReadChildren(const Rbx::Memory& memory, uintptr_t instance) {
+    std::vector<uintptr_t> children;
+
+    uintptr_t container = 0;
+    if (!memory.Read(instance + kOffsetChildren, container) || container == 0) return children;
+
+    uintptr_t begin = 0;
+    uintptr_t end = 0;
+    if (!memory.Read(container, begin) || !memory.Read(container + 8, end)) return children;
+    if (begin == 0 || end <= begin) return children;
+
+    const uintptr_t count = (end - begin) / 16;
+    if (count > 4096) return children;
+
+    children.reserve(count);
+    for (uintptr_t i = 0; i < count; ++i) {
+        uintptr_t child = 0;
+        if (!memory.Read(begin + i * 16, child) || child == 0) continue;
+        children.push_back(child);
+    }
+    return children;
+}
+
+void PrintTree(const Rbx::Memory& memory, uintptr_t instance, int depth, int maxDepth) {
+    std::string name = ReadName(memory, instance);
+    std::string className = ReadClassName(memory, instance);
+
+    std::string indent(static_cast<size_t>(depth) * 2, ' ');
+    Line("%s%s%s", indent.c_str(), name.empty() ? "?" : name.c_str(),
+         className.empty() ? "" : (" [" + className + "]").c_str());
+
+    if (depth >= maxDepth) return;
+
+    auto children = ReadChildren(memory, instance);
+    for (uintptr_t child : children) {
+        if (ReadClassName(memory, child).empty()) continue;
+        PrintTree(memory, child, depth + 1, maxDepth);
+    }
+}
+
+// Walks up the parent chain until a DataModel is reached.
+uintptr_t ClimbToDataModel(const Rbx::Memory& memory, uintptr_t instance) {
+    for (int depth = 0; depth < 12 && instance != 0; ++depth) {
+        if (ReadClassName(memory, instance) == "DataModel") return instance;
+
+        uintptr_t parent = 0;
+        if (!memory.Read(instance + kOffsetParent, parent)) return 0;
+        instance = parent;
+    }
+    return 0;
+}
+
+// Finds the live DataModel: the Roblox log records a service pointer at startup,
+// and the DataModel job wrapper sits 0x1F0 bytes below the embedded DataModel.
+uintptr_t ResolveDataModel(const Rbx::Memory& memory) {
+    wchar_t local[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH) == 0) return 0;
+
+    std::filesystem::path dir = std::filesystem::path(local) / L"Roblox" / L"logs";
+    std::error_code ec;
+    if (!std::filesystem::exists(dir, ec)) return 0;
+
+    std::filesystem::path newest;
+    std::filesystem::file_time_type newestTime{};
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+        if (!entry.is_regular_file(ec) || entry.path().extension() != L".log") continue;
+        auto time = entry.last_write_time(ec);
+        if (newest.empty() || time > newestTime) {
+            newest = entry.path();
+            newestTime = time;
+        }
+    }
+    if (newest.empty()) return 0;
+
+    std::ifstream file(newest);
+    if (!file.is_open()) return 0;
+
+    uintptr_t serviceSeed = 0;
+    uintptr_t jobSeed = 0;
+    std::string line;
+    while (std::getline(file, line)) {
+        auto grab = [&](const char* key, uintptr_t& out) {
+            size_t pos = line.find(key);
+            if (pos == std::string::npos) return;
+            pos += strlen(key);
+            size_t end = pos;
+            while (end < line.size() && isxdigit(static_cast<unsigned char>(line[end]))) ++end;
+            if (end == pos) return;
+            out = static_cast<uintptr_t>(strtoull(line.substr(pos, end - pos).c_str(), nullptr, 16));
+        };
+        grab("this=0x", serviceSeed);
+        grab("dm=0x", jobSeed);
+    }
+
+    if (serviceSeed) {
+        uintptr_t dataModel = ClimbToDataModel(memory, serviceSeed);
+        if (dataModel) return dataModel;
+    }
+
+    if (jobSeed) {
+        for (uintptr_t delta : { uintptr_t{ 0x1F0 }, uintptr_t{ 0 }, uintptr_t{ 0x190 } }) {
+            if (ReadClassName(memory, jobSeed + delta) == "DataModel") return jobSeed + delta;
+        }
+    }
+
+    return 0;
+}
+
+uintptr_t FindChildByName(const Rbx::Memory& memory, uintptr_t parent,
+                          const std::string& name) {
+    for (uintptr_t child : ReadChildren(memory, parent)) {
+        if (ReadName(memory, child) == name) return child;
+    }
+    return 0;
+}
+
+// Walks a name chain starting at the resolved DataModel and prints every hop.
+void PrintPath(const Rbx::Memory& memory, const std::vector<std::string>& names) {
+    uintptr_t current = ResolveDataModel(memory);
+    if (current == 0) {
+        Line("path: DataModel not resolved");
+        return;
+    }
+
+    Line("path start: 0x%016llX \"%s\" [%s]",
+         static_cast<unsigned long long>(current), ReadName(memory, current).c_str(),
+         ReadClassName(memory, current).c_str());
+
+    for (const std::string& name : names) {
+        uintptr_t next = FindChildByName(memory, current, name);
+        if (next == 0) {
+            Line("path: \"%s\" not found under 0x%016llX", name.c_str(),
+                 static_cast<unsigned long long>(current));
+            return;
+        }
+        current = next;
+        Line("  -> %-14s 0x%016llX [%s]", name.c_str(),
+             static_cast<unsigned long long>(current),
+             ReadClassName(memory, current).c_str());
+    }
+}
+
 } // namespace
 
-int wmain(int argc, wchar_t** argv) {    SetConsoleOutputCP(CP_UTF8);
+int wmain(int argc, wchar_t** argv) {
+    SetConsoleOutputCP(CP_UTF8);
     Options options = ParseCommandLine(argc, argv);
 
     Line("EXBER probe — external attach diagnostics");
@@ -590,6 +767,26 @@ int wmain(int argc, wchar_t** argv) {    SetConsoleOutputCP(CP_UTF8);
     if (options.fakeDataModelOf != 0) {
         Line("fakedm for 0x%016llX:", static_cast<unsigned long long>(options.fakeDataModelOf));
         FindFakeDataModel(memory, options.fakeDataModelOf, module.base, module.size);
+    }
+
+    if (options.resolve) {
+        uintptr_t dataModel = ResolveDataModel(memory);
+        if (dataModel != 0) {
+            Line("datamodel: 0x%016llX \"%s\" [%s]",
+                 static_cast<unsigned long long>(dataModel),
+                 ReadName(memory, dataModel).c_str(),
+                 ReadClassName(memory, dataModel).c_str());
+        } else {
+            Line("datamodel: not resolved");
+        }
+    }
+
+    if (!options.path.empty()) PrintPath(memory, options.path);
+
+    if (options.treeOf != 0) {
+        Line("tree of 0x%016llX (depth %d):",
+             static_cast<unsigned long long>(options.treeOf), options.treeDepth);
+        PrintTree(memory, options.treeOf, 0, options.treeDepth);
     }
 
     if (!options.pattern.empty()) {
