@@ -10,6 +10,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include <Windows.h>
+#include <TlHelp32.h>
 
 #include <cstdarg>
 #include <cstdio>
