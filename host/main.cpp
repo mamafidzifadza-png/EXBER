@@ -501,6 +501,48 @@ void InitWebView(HWND hwnd, const std::filesystem::path& uiPath) {
     }
 }
 
+// ── window placement ────────────────────────────────────────────────────────
+//
+// The window keeps the size and position the user left it at, so reopening the
+// app never surprises them with a different shape.
+
+constexpr wchar_t kPlacementKey[]   = L"Software\\EXBER\\Host";
+constexpr wchar_t kPlacementValue[] = L"Placement";
+
+bool LoadPlacement(WINDOWPLACEMENT& placement) {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kPlacementKey, 0, KEY_READ, &key) != ERROR_SUCCESS)
+        return false;
+
+    DWORD type = 0;
+    DWORD size = static_cast<DWORD>(sizeof(placement));
+    LONG  status = RegQueryValueExW(key, kPlacementValue, nullptr, &type,
+                                    reinterpret_cast<LPBYTE>(&placement), &size);
+    RegCloseKey(key);
+
+    if (status != ERROR_SUCCESS || type != REG_BINARY || size != sizeof(placement))
+        return false;
+    if (placement.length != sizeof(WINDOWPLACEMENT))
+        return false;
+    return true;
+}
+
+void SavePlacement(HWND hwnd) {
+    WINDOWPLACEMENT placement{};
+    placement.length = sizeof(placement);
+    if (!GetWindowPlacement(hwnd, &placement)) return;
+    if (placement.showCmd == SW_SHOWMINIMIZED) placement.showCmd = SW_SHOWNORMAL;
+
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kPlacementKey, 0, nullptr, 0, KEY_WRITE, nullptr,
+                        &key, nullptr) != ERROR_SUCCESS)
+        return;
+    RegSetValueExW(key, kPlacementValue, 0, REG_BINARY,
+                   reinterpret_cast<const BYTE*>(&placement),
+                   static_cast<DWORD>(sizeof(placement)));
+    RegCloseKey(key);
+}
+
 // ── window ──────────────────────────────────────────────────────────────────
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -555,6 +597,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
 
         case WM_DESTROY:
+            SavePlacement(hwnd);
             PostQuitMessage(0);
             return 0;
 
@@ -609,29 +652,42 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     if (!RegisterClassExW(&wc)) return 1;
 
-    // Default client area matches the layout the UI is designed around, shrunk to
-    // the work area when the screen is smaller.
+    // Reopen at the size the user last used. The very first launch fills the
+    // work area so the UI is not a small floating box.
     RECT workArea{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
     const int workWidth  = workArea.right - workArea.left;
     const int workHeight = workArea.bottom - workArea.top;
 
-    int clientWidth  = 1204;
-    int clientHeight = 608;
+    WINDOWPLACEMENT saved{};
+    saved.length = sizeof(saved);
+    bool haveSaved = LoadPlacement(saved);
 
-    const int maxWidth  = workWidth - 60;
-    const int maxHeight = workHeight - 60;
-    if (clientWidth > maxWidth) clientWidth = maxWidth;
-    if (clientHeight > maxHeight) clientHeight = maxHeight;
-    if (clientWidth < 640) clientWidth = 640;
-    if (clientHeight < 520) clientHeight = 520;
+    int windowWidth  = workWidth;
+    int windowHeight = workHeight;
+    if (haveSaved) {
+        const int savedWidth  = saved.rcNormalPosition.right - saved.rcNormalPosition.left;
+        const int savedHeight = saved.rcNormalPosition.bottom - saved.rcNormalPosition.top;
 
-    RECT frame{ 0, 0, clientWidth, clientHeight };
-    AdjustWindowRectEx(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0);
-    const int windowWidth  = frame.right - frame.left;
-    const int windowHeight = frame.bottom - frame.top;
-    const int windowX = workArea.left + (workWidth - windowWidth) / 2;
-    const int windowY = workArea.top + (workHeight - windowHeight) / 2;
+        // Ignore placements that no longer fit the current desktop (monitor
+        // unplugged, resolution changed).
+        const bool usable = savedWidth >= 640 && savedHeight >= 520 &&
+                            saved.rcNormalPosition.left >= workArea.left - 32 &&
+                            saved.rcNormalPosition.top >= workArea.top - 32 &&
+                            saved.rcNormalPosition.right <= workArea.right + 32 &&
+                            saved.rcNormalPosition.bottom <= workArea.bottom + 32;
+        if (usable) {
+            windowWidth  = savedWidth;
+            windowHeight = savedHeight;
+        } else {
+            haveSaved = false;
+        }
+    }
+
+    const int windowX = haveSaved ? saved.rcNormalPosition.left
+                                  : workArea.left + (workWidth - windowWidth) / 2;
+    const int windowY = haveSaved ? saved.rcNormalPosition.top
+                                  : workArea.top + (workHeight - windowHeight) / 2;
 
     g_hwnd = CreateWindowExW(0, kWindowClass, kWindowTitle,
                              WS_OVERLAPPEDWINDOW,
@@ -639,7 +695,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
                              nullptr, nullptr, hInstance, nullptr);
     if (!g_hwnd) return 1;
 
-    ShowWindow(g_hwnd, nCmdShow);
+    if (haveSaved) {
+        SetWindowPlacement(g_hwnd, &saved);
+        ShowWindow(g_hwnd,
+                   saved.showCmd == SW_SHOWMAXIMIZED ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
+    } else {
+        (void)nCmdShow;
+        ShowWindow(g_hwnd, SW_SHOWMAXIMIZED);
+    }
     UpdateWindow(g_hwnd);
 
     std::error_code ec;
