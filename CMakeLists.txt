@@ -91,7 +91,7 @@ target_include_directories(exber_host PRIVATE
 target_link_libraries(exber_host PRIVATE
     exber_core
     "${WEBVIEW2_DIR}/build/native/x64/WebView2LoaderStatic.lib"
-    kernel32 user32 advapi32 psapi ntdll shell32 shlwapi ole32 oleaut32 version
+    kernel32 user32 advapi32 psapi ntdll shell32 shlwapi ole32 oleaut32 version dwmapi
 )
 
 if(EXISTS "${CMAKE_SOURCE_DIR}/offsets.json")

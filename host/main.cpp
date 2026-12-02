@@ -15,6 +15,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include <Windows.h>
+#include <dwmapi.h>
 #include <shlwapi.h>
 #include <shellapi.h>
 #include <objbase.h>
@@ -507,7 +508,8 @@ void InitWebView(HWND hwnd, const std::filesystem::path& uiPath) {
 // app never surprises them with a different shape.
 
 constexpr wchar_t kPlacementKey[]   = L"Software\\EXBER\\Host";
-constexpr wchar_t kPlacementValue[] = L"Placement";
+// v2: the previous value held the maximised state that the old build forced.
+constexpr wchar_t kPlacementValue[] = L"Placement2";
 
 bool LoadPlacement(WINDOWPLACEMENT& placement) {
     HKEY key = nullptr;
@@ -557,8 +559,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
         case WM_GETMINMAXINFO: {
             auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
-            info->ptMinTrackSize.x = 640;
-            info->ptMinTrackSize.y = 520;
+            // Keep the window wide enough for the single-row action bar; below
+            // ~860px client the UI switches to the cramped wrapped layout.
+            info->ptMinTrackSize.x = 900;
+            info->ptMinTrackSize.y = 580;
             return 0;
         }
 
@@ -652,19 +656,25 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     if (!RegisterClassExW(&wc)) return 1;
 
-    // Reopen at the size the user last used. The very first launch fills the
-    // work area so the UI is not a small floating box.
+    // Default size follows the reference screenshot: 1128x615 outer, which is
+    // client 1112x576 — wide enough that the action bar stays on one row.
     RECT workArea{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
     const int workWidth  = workArea.right - workArea.left;
     const int workHeight = workArea.bottom - workArea.top;
 
+    RECT frame{ 0, 0, 1112, 576 };
+    AdjustWindowRectEx(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0);
+    int windowWidth  = frame.right - frame.left;
+    int windowHeight = frame.bottom - frame.top;
+
+    if (windowWidth > workWidth - 40)   windowWidth = workWidth - 40;
+    if (windowHeight > workHeight - 40) windowHeight = workHeight - 40;
+
     WINDOWPLACEMENT saved{};
     saved.length = sizeof(saved);
     bool haveSaved = LoadPlacement(saved);
 
-    int windowWidth  = workWidth;
-    int windowHeight = workHeight;
     if (haveSaved) {
         const int savedWidth  = saved.rcNormalPosition.right - saved.rcNormalPosition.left;
         const int savedHeight = saved.rcNormalPosition.bottom - saved.rcNormalPosition.top;
@@ -695,14 +705,17 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
                              nullptr, nullptr, hInstance, nullptr);
     if (!g_hwnd) return 1;
 
+    // Dark caption bar so the native frame blends with the editor theme.
+    BOOL useDarkCaption = TRUE;
+    DwmSetWindowAttribute(g_hwnd, 20, &useDarkCaption, sizeof(useDarkCaption));
+    DwmSetWindowAttribute(g_hwnd, 19, &useDarkCaption, sizeof(useDarkCaption));
+
     if (haveSaved) {
         SetWindowPlacement(g_hwnd, &saved);
-        ShowWindow(g_hwnd,
-                   saved.showCmd == SW_SHOWMAXIMIZED ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
     } else {
         (void)nCmdShow;
-        ShowWindow(g_hwnd, SW_SHOWMAXIMIZED);
     }
+    ShowWindow(g_hwnd, SW_SHOWNORMAL);
     UpdateWindow(g_hwnd);
 
     std::error_code ec;
