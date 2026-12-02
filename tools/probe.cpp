@@ -27,6 +27,9 @@ namespace {
 struct Options {
     DWORD       pid = 0;
     std::string pattern;
+    uintptr_t   readAddress = 0;
+    size_t      readSize = 0;
+    bool        listModules = false;
 };
 
 Options ParseCommandLine(int argc, wchar_t** argv) {
@@ -37,6 +40,11 @@ Options ParseCommandLine(int argc, wchar_t** argv) {
             options.pid = static_cast<DWORD>(_wtoi(argv[++i]));
         } else if (arg == L"--pattern" && i + 1 < argc) {
             options.pattern = Rbx::Utf8FromWide(argv[++i]);
+        } else if (arg == L"--modules") {
+            options.listModules = true;
+        } else if (arg == L"--read" && i + 2 < argc) {
+            options.readAddress = static_cast<uintptr_t>(_wcstoui64(argv[++i], nullptr, 0));
+            options.readSize = static_cast<size_t>(_wcstoui64(argv[++i], nullptr, 0));
         }
     }
     return options;
@@ -56,6 +64,51 @@ void Line(const char* format, ...) {
     std::vprintf(format, args);
     va_end(args);
     std::printf("\n");
+}
+
+void PrintModules(DWORD pid) {
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
+    if (snapshot == INVALID_HANDLE_VALUE) {
+        Line("modules: snapshot failed (error %lu)", GetLastError());
+        return;
+    }
+
+    MODULEENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+
+    Line("modules:");
+    if (Module32FirstW(snapshot, &entry)) {
+        do {
+            Line("  %-32s %s %8u KiB", Rbx::Utf8FromWide(entry.szModule).c_str(),
+                 Rbx::Hex(reinterpret_cast<uintptr_t>(entry.modBaseAddr)).c_str(),
+                 entry.modBaseSize / 1024);
+        } while (Module32NextW(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+}
+
+void DumpMemory(const Rbx::Memory& memory, uintptr_t address, size_t size) {
+    if (size == 0) return;
+
+    std::vector<uint8_t> buffer(size);
+    if (!memory.Read(address, buffer.data(), size)) {
+        Line("read failed at %s (%zu bytes)", Rbx::Hex(address).c_str(), size);
+        return;
+    }
+
+    for (size_t row = 0; row < size; row += 16) {
+        std::printf("%s  ", Rbx::Hex(address + row).c_str());
+        for (size_t i = 0; i < 16; ++i) {
+            if (row + i < size) std::printf("%02X ", buffer[row + i]);
+            else                std::printf("   ");
+        }
+        std::printf(" ");
+        for (size_t i = 0; i < 16 && row + i < size; ++i) {
+            uint8_t c = buffer[row + i];
+            std::printf("%c", (c >= 0x20 && c < 0x7F) ? c : '.');
+        }
+        std::printf("\n");
+    }
 }
 
 } // namespace

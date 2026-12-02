@@ -609,16 +609,24 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     if (!RegisterClassExW(&wc)) return 1;
 
-    // Square client area on first launch, shrunk to the work area when needed.
+    // Default client area matches the layout the UI is designed around, shrunk to
+    // the work area when the screen is smaller.
     RECT workArea{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
     const int workWidth  = workArea.right - workArea.left;
     const int workHeight = workArea.bottom - workArea.top;
 
-    int side = (std::min)(900, (std::min)(workWidth - 60, workHeight - 60));
-    if (side < 640) side = 640;
+    int clientWidth  = 1204;
+    int clientHeight = 608;
 
-    RECT frame{ 0, 0, side, side };
+    const int maxWidth  = workWidth - 60;
+    const int maxHeight = workHeight - 60;
+    if (clientWidth > maxWidth) clientWidth = maxWidth;
+    if (clientHeight > maxHeight) clientHeight = maxHeight;
+    if (clientWidth < 640) clientWidth = 640;
+    if (clientHeight < 520) clientHeight = 520;
+
+    RECT frame{ 0, 0, clientWidth, clientHeight };
     AdjustWindowRectEx(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0);
     const int windowWidth  = frame.right - frame.left;
     const int windowHeight = frame.bottom - frame.top;
