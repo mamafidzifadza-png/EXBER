@@ -41,6 +41,7 @@ struct Options {
     bool        hasFindRef = false;
     uintptr_t   childrenOf = 0;
     uintptr_t   nameOf = 0;
+    uintptr_t   fakeDataModelOf = 0;
     bool        logSeed = false;
     bool        listModules = false;
 };
@@ -70,6 +71,8 @@ Options ParseCommandLine(int argc, wchar_t** argv) {
             options.childrenOf = static_cast<uintptr_t>(_wcstoui64(argv[++i], nullptr, 0));
         } else if (arg == L"--name" && i + 1 < argc) {
             options.nameOf = static_cast<uintptr_t>(_wcstoui64(argv[++i], nullptr, 0));
+        } else if (arg == L"--fakedm" && i + 1 < argc) {
+            options.fakeDataModelOf = static_cast<uintptr_t>(_wcstoui64(argv[++i], nullptr, 0));
         }
     }
     return options;
@@ -382,6 +385,98 @@ void TryName(const Rbx::Memory& memory, uintptr_t instance) {
     if (!found) Line("name: no matching field");
 }
 
+// Locates the FakeDataModel instance for a known DataModel: the real DataModel
+// is stored at FakeDataModel + 0x1B8, and the FakeDataModel itself is held by a
+// static pointer in the image.
+void FindFakeDataModel(const Rbx::Memory& memory, uintptr_t dataModel,
+                       uintptr_t imageBase, size_t imageSize) {
+    SYSTEM_INFO sys{};
+    GetSystemInfo(&sys);
+
+    uintptr_t address = reinterpret_cast<uintptr_t>(sys.lpMinimumApplicationAddress);
+    const uintptr_t maxAddress =
+        reinterpret_cast<uintptr_t>(sys.lpMaximumApplicationAddress);
+
+    std::vector<uint8_t> buffer(1024 * 1024);
+    std::vector<uintptr_t> refs;
+
+    while (address < maxAddress) {
+        MEMORY_BASIC_INFORMATION info{};
+        if (VirtualQueryEx(memory.Handle(), reinterpret_cast<LPCVOID>(address), &info,
+                           sizeof(info)) == 0)
+            break;
+
+        const uintptr_t regionBase = reinterpret_cast<uintptr_t>(info.BaseAddress);
+        const size_t    regionSize = info.RegionSize;
+        const bool readable = info.State == MEM_COMMIT &&
+                              (info.Protect == PAGE_READONLY || info.Protect == PAGE_READWRITE ||
+                               info.Protect == PAGE_WRITECOPY ||
+                               info.Protect == PAGE_EXECUTE_READ ||
+                               info.Protect == PAGE_EXECUTE_READWRITE ||
+                               info.Protect == PAGE_EXECUTE_WRITECOPY);
+
+        if (readable && regionSize <= 256ull * 1024 * 1024) {
+            for (size_t offset = 0; offset < regionSize; offset += buffer.size()) {
+                const size_t chunk = (std::min)(buffer.size(), regionSize - offset);
+                if (!memory.Read(regionBase + offset, buffer.data(), chunk)) continue;
+                for (size_t i = 0; i + 8 <= chunk; i += 8) {
+                    uintptr_t candidate = 0;
+                    memcpy(&candidate, buffer.data() + i, sizeof(candidate));
+                    if (candidate == dataModel && refs.size() < 20000)
+                        refs.push_back(regionBase + offset + i);
+                }
+            }
+        }
+
+        address = regionBase + regionSize;
+    }
+
+    Line("datamodel refs: %zu", refs.size());
+
+    uintptr_t fakeDataModel = 0;
+    for (uintptr_t ref : refs) {
+        const uintptr_t candidate = ref - 0x1B8;
+        if (ReadClassName(memory, candidate) == "DataModel") {
+            fakeDataModel = candidate;
+            Line("fake datamodel: 0x%016llX (slot 0x%016llX)",
+                 static_cast<unsigned long long>(candidate),
+                 static_cast<unsigned long long>(ref));
+            break;
+        }
+    }
+
+    if (fakeDataModel == 0) {
+        Line("fake datamodel: not found");
+        return;
+    }
+
+    Rbx::Scanner scanner(memory, imageBase, imageSize);
+
+    std::string bytes;
+    for (int i = 0; i < 8; ++i) {
+        char part[8] = {};
+        snprintf(part, sizeof(part), "%02X ", static_cast<unsigned>(
+                                               (fakeDataModel >> (i * 8)) & 0xFF));
+        bytes += part;
+    }
+
+    auto pattern = Rbx::Pattern::Parse(bytes);
+    if (!pattern) {
+        Line("static slot: pattern build failed");
+        return;
+    }
+
+    auto slots = scanner.FindAll(*pattern, 8);
+    if (slots.empty()) {
+        Line("static slot: not found in image");
+        return;
+    }
+    for (uintptr_t found : slots) {
+        Line("static slot: 0x%016llX (rva 0x%llX)", static_cast<unsigned long long>(found),
+             static_cast<unsigned long long>(found - imageBase));
+    }
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {    SetConsoleOutputCP(CP_UTF8);
@@ -490,6 +585,11 @@ int wmain(int argc, wchar_t** argv) {    SetConsoleOutputCP(CP_UTF8);
     if (options.nameOf != 0) {
         Line("name of 0x%016llX:", static_cast<unsigned long long>(options.nameOf));
         TryName(memory, options.nameOf);
+    }
+
+    if (options.fakeDataModelOf != 0) {
+        Line("fakedm for 0x%016llX:", static_cast<unsigned long long>(options.fakeDataModelOf));
+        FindFakeDataModel(memory, options.fakeDataModelOf, module.base, module.size);
     }
 
     if (!options.pattern.empty()) {
