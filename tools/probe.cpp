@@ -128,7 +128,8 @@ int wmain(int argc, wchar_t** argv) {
         Line("RobloxPlayerBeta.exe: not running");
         return 1;
     }
-    Line("RobloxPlayerBeta.exe: PID %lu", pid);
+    if (options.pid != 0) Line("process: PID %lu", pid);
+    else                  Line("RobloxPlayerBeta.exe: PID %lu", pid);
 
     Rbx::Process process;
     if (!process.AttachPid(pid)) {
@@ -149,6 +150,8 @@ int wmain(int argc, wchar_t** argv) {
         Line("module info unavailable — cannot continue");
         return 1;
     }
+
+    if (options.listModules) PrintModules(pid);
 
     Rbx::Memory memory(process.Handle());
 
@@ -190,6 +193,11 @@ int wmain(int argc, wchar_t** argv) {
         }
     } else {
         Line("offsets:  %s", store.Error().c_str());
+    }
+
+    if (options.readSize > 0) {
+        Line("memory dump:");
+        DumpMemory(memory, options.readAddress, options.readSize);
     }
 
     if (!options.pattern.empty()) {
