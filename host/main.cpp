@@ -36,6 +36,7 @@
 #include <thread>
 
 #include "rbx/memory.hpp"
+#include "rbx/datamodel.hpp"
 #include "rbx/offsets.hpp"
 #include "rbx/process.hpp"
 
@@ -233,6 +234,12 @@ std::string DescribeModule(const Rbx::ModuleInfo& module) {
     return Rbx::Hex(module.base) + " (" + std::to_string(module.size / 1024) + " KiB)";
 }
 
+std::filesystem::path HostDirectory() {
+    wchar_t path[MAX_PATH] = {};
+    if (GetModuleFileNameW(nullptr, path, MAX_PATH) == 0) return {};
+    return std::filesystem::path(path).parent_path();
+}
+
 void StartAttach(int reqId) {
     if (g_attached.load()) {
         Reply(reqId, true, g_robloxPid.load(), "");
@@ -282,6 +289,30 @@ void StartAttach(int reqId) {
 
         std::wstring version = process->Version();
         std::string  versionText = version.empty() ? "versi tidak terbaca" : Rbx::Utf8FromWide(version);
+
+        // Resolve the instance layout and the live DataModel now, so the
+        // execution stage can walk CoreGui without re-attaching.
+        Rbx::OffsetStore offsetStore;
+        offsetStore.Load(HostDirectory() / L"offsets.json");
+        Rbx::InstanceLayout layout = Rbx::LoadInstanceLayout(offsetStore, versionText);
+
+        uintptr_t dataModelFromJob = 0x1F0;
+        if (auto value = offsetStore.Get(versionText, "DataModelFromJob"))
+            dataModelFromJob = static_cast<uintptr_t>(*value);
+
+        Rbx::DataModelLocation dm =
+            Rbx::LocateDataModel(memory, layout, dataModelFromJob);
+        if (dm.address != 0) {
+            Rbx::Instance dataModel(&memory, dm.address, layout);
+            std::string line = "DataModel: " + dataModel.Name() + " [" +
+                               dataModel.ClassName() + "] via " + dm.source + " @ " +
+                               Rbx::Hex(dm.address);
+            LogLine("info", line);
+            PushOutput("info", line);
+        } else {
+            LogLine("warn", "DataModel tidak ketemu dari log seed");
+            PushOutput("info", "DataModel belum ketemu — join game dulu, lalu attach ulang.");
+        }
 
         {
             std::lock_guard<std::mutex> lock(g_processMtx);

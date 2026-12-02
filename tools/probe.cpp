@@ -161,22 +161,15 @@ void DumpMemory(const Rbx::Memory& memory, uintptr_t address, size_t size) {
     }
 }
 
+std::string ReadRbxString(const Rbx::Memory& memory, uintptr_t stringObject);
+
 std::string ReadClassName(const Rbx::Memory& memory, uintptr_t instance) {
     uintptr_t descriptor = 0;
     if (!memory.Read(instance + 0x18, descriptor) || descriptor == 0) return {};
 
     uintptr_t namePtr = 0;
     if (!memory.Read(descriptor + 0x8, namePtr) || namePtr == 0) return {};
-
-    char raw[32] = {};
-    if (!memory.Read(namePtr, raw, sizeof(raw))) return {};
-
-    size_t len = strnlen(raw, sizeof(raw));
-    if (len == 0 || len == sizeof(raw)) return {};
-    for (size_t i = 0; i < len; ++i) {
-        if (raw[i] < 0x20 || raw[i] > 0x7E) return {};
-    }
-    return std::string(raw, len);
+    return ReadRbxString(memory, namePtr);
 }
 
 bool IsReadable(const Rbx::Memory& memory, uintptr_t address) {
@@ -344,7 +337,8 @@ std::string ReadRbxString(const Rbx::Memory& memory, uintptr_t stringObject) {
     std::string text(length, '\0');
     if (!memory.Read(data, text.data(), length)) return {};
     for (char c : text) {
-        if (c < 0x20 || c > 0x7E) return {};
+        const unsigned char value = static_cast<unsigned char>(c);
+        if (value < 0x20 || value == 0x7F) return {};
     }
     return text;
 }

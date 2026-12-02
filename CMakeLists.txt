@@ -20,6 +20,8 @@ add_library(exber_core STATIC
     rbx/memory.cpp
     rbx/pattern.cpp
     rbx/offsets.cpp
+    rbx/instance.cpp
+    rbx/datamodel.cpp
 )
 target_include_directories(exber_core PUBLIC include)
 target_link_libraries(exber_core PUBLIC kernel32 psapi version)
