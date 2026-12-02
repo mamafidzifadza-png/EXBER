@@ -39,6 +39,8 @@ struct Options {
     size_t      inspectSize = 0;
     uintptr_t   findRef = 0;
     bool        hasFindRef = false;
+    uintptr_t   childrenOf = 0;
+    uintptr_t   nameOf = 0;
     bool        logSeed = false;
     bool        listModules = false;
 };
@@ -64,6 +66,10 @@ Options ParseCommandLine(int argc, wchar_t** argv) {
             options.hasFindRef = true;
         } else if (arg == L"--logseed") {
             options.logSeed = true;
+        } else if (arg == L"--children" && i + 1 < argc) {
+            options.childrenOf = static_cast<uintptr_t>(_wcstoui64(argv[++i], nullptr, 0));
+        } else if (arg == L"--name" && i + 1 < argc) {
+            options.nameOf = static_cast<uintptr_t>(_wcstoui64(argv[++i], nullptr, 0));
         }
     }
     return options;
@@ -299,6 +305,83 @@ void PrintLogSeeds() {
     }
 }
 
+// Reads a Roblox std::string (size at +0x10, inline data below 16 bytes).
+std::string ReadRbxString(const Rbx::Memory& memory, uintptr_t stringObject) {
+    size_t length = 0;
+    if (!memory.Read(stringObject + 0x10, length)) return {};
+    if (length == 0 || length > 512) return {};
+
+    uintptr_t data = stringObject;
+    if (length >= 16) {
+        if (!memory.Read(stringObject, data) || data == 0) return {};
+    }
+
+    std::string text(length, '\0');
+    if (!memory.Read(data, text.data(), length)) return {};
+    for (char c : text) {
+        if (c < 0x20 || c > 0x7E) return {};
+    }
+    return text;
+}
+
+// Tries every plausible field offset until one behaves like a children list:
+// container -> [begin, end) of 16-byte entries whose first qword is an Instance.
+void TryChildren(const Rbx::Memory& memory, uintptr_t instance) {
+    bool found = false;
+
+    for (size_t offset = 0x30; offset <= 0x100; offset += 8) {
+        uintptr_t container = 0;
+        if (!memory.Read(instance + offset, container) || container == 0) continue;
+
+        uintptr_t begin = 0;
+        uintptr_t end = 0;
+        if (!memory.Read(container, begin) || !memory.Read(container + 8, end)) continue;
+        if (begin == 0 || end <= begin) continue;
+
+        const uintptr_t count = (end - begin) / 16;
+        if (count == 0 || count > 1024) continue;
+
+        uintptr_t child = 0;
+        if (!memory.Read(begin, child) || child == 0) continue;
+
+        std::string className = ReadClassName(memory, child);
+        if (className.empty()) continue;
+
+        found = true;
+        Line("children +0x%zX: %llu entries, first = \"%s\"", offset,
+             static_cast<unsigned long long>(count), className.c_str());
+
+        for (uintptr_t i = 0; i < count && i < 12; ++i) {
+            uintptr_t entry = 0;
+            if (!memory.Read(begin + i * 16, entry) || entry == 0) continue;
+            std::string name = ReadClassName(memory, entry);
+            Line("   [%llu] 0x%016llX %s", static_cast<unsigned long long>(i),
+                 static_cast<unsigned long long>(entry),
+                 name.empty() ? "(not an instance)" : name.c_str());
+        }
+    }
+
+    if (!found) Line("children: no matching field");
+}
+
+// Tries every plausible field offset for the Instance name (Roblox string).
+void TryName(const Rbx::Memory& memory, uintptr_t instance) {
+    bool found = false;
+
+    for (size_t offset = 0x30; offset <= 0x120; offset += 8) {
+        uintptr_t stringObject = 0;
+        if (!memory.Read(instance + offset, stringObject) || stringObject == 0) continue;
+
+        std::string text = ReadRbxString(memory, stringObject);
+        if (text.empty() || text.size() > 64) continue;
+
+        found = true;
+        Line("name +0x%zX: \"%s\"", offset, text.c_str());
+    }
+
+    if (!found) Line("name: no matching field");
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {    SetConsoleOutputCP(CP_UTF8);
@@ -397,6 +480,16 @@ int wmain(int argc, wchar_t** argv) {    SetConsoleOutputCP(CP_UTF8);
     if (options.hasFindRef) {
         Line("findref 0x%016llX:", static_cast<unsigned long long>(options.findRef));
         FindRefs(memory, options.findRef);
+    }
+
+    if (options.childrenOf != 0) {
+        Line("children of 0x%016llX:", static_cast<unsigned long long>(options.childrenOf));
+        TryChildren(memory, options.childrenOf);
+    }
+
+    if (options.nameOf != 0) {
+        Line("name of 0x%016llX:", static_cast<unsigned long long>(options.nameOf));
+        TryName(memory, options.nameOf);
     }
 
     if (!options.pattern.empty()) {
