@@ -91,7 +91,7 @@ button:disabled { cursor: not-allowed; }
   padding: 0 6px;
   flex: none;
 }
-.brand svg { width: 20px; height: 20px; display: block; }
+.brand img { width: 20px; height: 20px; display: block; }
 
 .window-title {
   position: absolute;
@@ -783,7 +783,12 @@ button:disabled { cursor: not-allowed; }
   border: 1px solid #5c5c5c;
   border-radius: 4px;
 }
-.launcher-mark svg { width: 26px; height: 26px; display: block; }
+.launcher-mark img {
+  width: 34px;
+  height: 34px;
+  display: block;
+  border-radius: 3px;
+}
 
 .launcher-title {
   margin: 0;
@@ -928,15 +933,7 @@ button:disabled { cursor: not-allowed; }
 
     <header id="titlebar">
       <div class="brand" aria-hidden="true">
-        <svg viewBox="0 0 24 24">
-          <defs>
-            <linearGradient id="markGrad" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0" stop-color="#f0abfc"/>
-              <stop offset="1" stop-color="#7c3aed"/>
-            </linearGradient>
-          </defs>
-          <path d="M5 3h14v3.6H9v3.5h8.4v3.6H9v3.7h10V21H5z" fill="url(#markGrad)"/>
-        </svg>
+        <img src="assets/logo.png" alt="">
       </div>
 
       <div class="window-title" id="window-title">EXBER (SynapseZ Mod) - v1.0.8</div>
@@ -1018,15 +1015,7 @@ button:disabled { cursor: not-allowed; }
   <div id="launcher" role="dialog" aria-modal="true" aria-labelledby="launcher-title" aria-describedby="launcher-lead">
     <div class="launcher-card">
       <div class="launcher-mark">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <defs>
-            <linearGradient id="markGrad2" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0" stop-color="#f0abfc"/>
-              <stop offset="1" stop-color="#7c3aed"/>
-            </linearGradient>
-          </defs>
-          <path d="M5 3h14v3.6H9v3.5h8.4v3.6H9v3.7h10V21H5z" fill="url(#markGrad2)"/>
-        </svg>
+        <img src="assets/logo.png" alt="">
       </div>
 
       <h1 class="launcher-title" id="launcher-title">

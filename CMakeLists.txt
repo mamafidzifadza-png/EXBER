@@ -11,6 +11,7 @@ add_compile_definitions(_WIN32_WINNT=0x0A00 WINVER=0x0A00 NOMINMAX)
 
 if(MSVC)
     add_compile_options(/W4 /MP /Ox /GS- /EHsc /wd4100 /wd4201 /wd4996)
+    enable_language(RC)
 endif()
 
 # ── External core (level 3: no injection, no DLL) ─────────────────────────────
@@ -83,6 +84,7 @@ endif()
 
 add_executable(exber_host WIN32
     host/main.cpp
+    host/exber.rc
 )
 target_include_directories(exber_host PRIVATE
     include
@@ -118,6 +120,15 @@ if(EXBER_UI_HTML)
     )
 else()
     message(WARNING "EXBER UI html not found; exber_host will start without ui.html")
+endif()
+
+if(EXISTS "${CMAKE_SOURCE_DIR}/assets")
+    add_custom_command(TARGET exber_host POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_SOURCE_DIR}/assets"
+            "$<TARGET_FILE_DIR:exber_host>/assets"
+        COMMENT "Copying UI assets into host output folder"
+    )
 endif()
 
 set_target_properties(exber_injector exber_payload exber_host exber_probe PROPERTIES

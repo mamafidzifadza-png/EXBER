@@ -31,4 +31,5 @@ jobs:
             build/Release/exber_payload.dll
             build/Release/ui.html
             build/Release/offsets.json
+            build/Release/assets/logo.png
           retention-days: 30

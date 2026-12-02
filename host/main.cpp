@@ -39,6 +39,8 @@
 #include "rbx/offsets.hpp"
 #include "rbx/process.hpp"
 
+#include "resource.h"
+
 using namespace Microsoft::WRL;
 
 namespace {
@@ -651,6 +653,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hInstance;
     wc.hCursor = LoadCursorA(nullptr, IDC_ARROW);
+    wc.hIcon = static_cast<HICON>(
+        LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE));
+    wc.hIconSm = static_cast<HICON>(
+        LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON, 16, 16, 0));
     wc.hbrBackground = CreateSolidBrush(RGB(27, 27, 27));
     wc.lpszClassName = kWindowClass;
 
