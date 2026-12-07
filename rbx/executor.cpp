@@ -39,20 +39,47 @@ HWND FindGameWindow(DWORD pid) {
     return search.window;
 }
 
-// Writing the holder alone changes nothing: the client keeps the module it has
-// already loaded. The trigger points the player list module's identity at the
-// target and opens the menu, which makes the client re-read the target module.
-void SendEscape(HWND window) {
-    HWND previous = GetForegroundWindow();
-    SetForegroundWindow(window);
-    Sleep(120);
+// The trigger key only reaches the client when its window really owns the
+// foreground, so this polls instead of firing blind into whatever has focus.
+bool FocusClientWindow(DWORD pid) {
+    HWND window = FindGameWindow(pid);
+    if (window == nullptr) return false;
 
-    const BYTE scan = static_cast<BYTE>(MapVirtualKeyW(VK_ESCAPE, 0));
-    keybd_event(VK_ESCAPE, scan, KEYEVENTF_SCANCODE, 0);
-    keybd_event(VK_ESCAPE, scan, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP, 0);
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        if (GetForegroundWindow() == window) return true;
+        SetForegroundWindow(window);
+        Sleep(20);
+    }
+    return false;
+}
 
-    Sleep(120);
-    if (previous != nullptr && previous != window) SetForegroundWindow(previous);
+void SendKey(BYTE virtualKey) {
+    const BYTE scan = static_cast<BYTE>(MapVirtualKeyW(virtualKey, 0));
+    keybd_event(virtualKey, scan, KEYEVENTF_SCANCODE, 0);
+    keybd_event(virtualKey, scan, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP, 0);
+}
+
+// The client evaluates the player list module on the menu path, so opening that
+// path is what makes it read the bytecode we just wrote. A module the client
+// already required keeps its cached value, so the payload goes into a package
+// under CorePackages._Index, which the client loads lazily and is therefore
+// still cold when we write to it.
+const std::vector<std::string>& DefaultPatchPath() {
+    static const std::vector<std::string> path = {
+        "CorePackages", "Packages", "_Index", "CollisionMatchers2D",
+        "CollisionMatchers2D", "Jest",
+    };
+    return path;
+}
+
+uintptr_t ResolvePath(const Memory& memory, const InstanceLayout& layout, uintptr_t root,
+                      const std::vector<std::string>& path) {
+    Instance current = At(memory, root, layout);
+    for (const std::string& step : path) {
+        current = current.FindFirstChild(step);
+        if (!current) return 0;
+    }
+    return current.Address();
 }
 
 // The StarterPlayerScripts template stays untouched until the client loads it,
@@ -95,12 +122,12 @@ ExecTargets FindExecTargets(const Memory& memory, const ExecConfig& config) {
     if (config.dataModel == 0) return targets;
 
     targets.playerModule = FindPlayerModule(memory, config);
-    if (targets.playerModule == 0) return targets;
-
-    targets.navigation = At(memory, targets.playerModule, config.instances)
-                             .FindFirstChild("ControlModule")
-                             .FindFirstChild("VRNavigation")
-                             .Address();
+    if (targets.playerModule != 0) {
+        targets.navigation = At(memory, targets.playerModule, config.instances)
+                                 .FindFirstChild("ControlModule")
+                                 .FindFirstChild("VRNavigation")
+                                 .Address();
+    }
 
     targets.playerListManager = At(memory, config.dataModel, config.instances)
                                     .FindFirstChild("CoreGui")
@@ -109,6 +136,11 @@ ExecTargets FindExecTargets(const Memory& memory, const ExecConfig& config) {
                                     .FindFirstChild("PlayerList")
                                     .FindFirstChild("PlayerListManager")
                                     .Address();
+
+    const std::vector<std::string>& path =
+        config.patchPath.empty() ? DefaultPatchPath() : config.patchPath;
+    targets.module = ResolvePath(memory, config.instances, config.dataModel, path);
+    if (targets.module == 0) targets.module = targets.navigation;
 
     return targets;
 }
@@ -127,12 +159,12 @@ ExecOutcome ExecuteSource(const Memory& memory, const ExecConfig& config,
 
     outcome.targets = FindExecTargets(memory, config);
     if (!outcome.targets.Complete()) {
-        outcome.error = "VRNavigation atau PlayerListManager tidak ketemu - join game dulu";
+        outcome.error = "module target atau PlayerListManager tidak ketemu - join game dulu";
         return outcome;
     }
-    if (!HasBytecodeHolder(memory, outcome.targets.navigation, config.scripts)) {
+    if (!HasBytecodeHolder(memory, outcome.targets.module, config.scripts)) {
         outcome.error =
-            "VRNavigation belum punya holder bytecode - tunggu sampai game selesai loading";
+            "module target belum punya holder bytecode - tunggu sampai game selesai loading";
         return outcome;
     }
 
@@ -143,28 +175,36 @@ ExecOutcome ExecuteSource(const Memory& memory, const ExecConfig& config,
     }
 
     ModuleBytecodeBackup backup;
-    if (!ReplaceModuleBytecode(memory, outcome.targets.navigation, config.scripts,
+    if (!ReplaceModuleBytecode(memory, outcome.targets.module, config.scripts,
                                compiled.payload, backup, outcome.error)) {
         return outcome;
     }
     outcome.remote = backup.remote;
 
     if (!memory.Write(outcome.targets.playerListManager + config.thisOffset,
-                      outcome.targets.navigation)) {
+                      outcome.targets.module)) {
         outcome.error = "tidak bisa mengalihkan identitas PlayerListManager";
         Undo(memory, config, outcome.targets, originalThis, backup, outcome.error);
         return outcome;
     }
 
     if (config.trigger) {
-        HWND window = FindGameWindow(config.pid);
-        if (window == nullptr) {
-            outcome.error = "window Roblox tidak ketemu, trigger ESC dibatalkan";
+        HWND previous = GetForegroundWindow();
+        HWND window   = FindGameWindow(config.pid);
+
+        if (window == nullptr || !FocusClientWindow(config.pid)) {
+            outcome.error = "window Roblox tidak bisa difokuskan, trigger dibatalkan";
             Undo(memory, config, outcome.targets, originalThis, backup, outcome.error);
             return outcome;
         }
-        SendEscape(window);
+
+        if (config.closeWindow) {
+            SendMessageW(window, WM_CLOSE, 0, 0);
+        } else {
+            SendKey(static_cast<BYTE>(VK_ESCAPE));
+        }
         Sleep(1500);
+        if (previous != nullptr && previous != window) SetForegroundWindow(previous);
     } else {
         Sleep(config.holdMs);
     }

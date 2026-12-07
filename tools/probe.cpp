@@ -65,7 +65,25 @@ struct Options {
     bool        noTrigger = false;
     std::string execPath;
     std::string compileOnly;
+    bool        closeWindow = false;
+    std::vector<std::string> targetPath;
 };
+
+// Comma separated instance path, e.g. "CorePackages,Packages,_Index,Jest".
+std::vector<std::string> SplitPath(const std::wstring& chain) {
+    std::vector<std::string> steps;
+    size_t start = 0;
+    while (start <= chain.size()) {
+        size_t comma = chain.find(L',', start);
+        if (comma == std::wstring::npos) comma = chain.size();
+
+        std::wstring part = chain.substr(start, comma - start);
+        if (!part.empty()) steps.push_back(Rbx::Utf8FromWide(part));
+        if (comma == chain.size()) break;
+        start = comma + 1;
+    }
+    return steps;
+}
 
 Options ParseCommandLine(int argc, wchar_t** argv) {
     Options options;
@@ -105,22 +123,17 @@ Options ParseCommandLine(int argc, wchar_t** argv) {
             options.noTrigger = true;
         } else if (arg == L"--compile-only" && i + 1 < argc) {
             options.compileOnly = Rbx::Utf8FromWide(argv[++i]);
+        } else if (arg == L"--target" && i + 1 < argc) {
+            options.targetPath = SplitPath(argv[++i]);
+        } else if (arg == L"--trigger" && i + 1 < argc) {
+            options.closeWindow = _wcsicmp(argv[++i], L"close") == 0;
         } else if (arg == L"--tree" && i + 1 < argc) {
             options.treeOf = static_cast<uintptr_t>(_wcstoui64(argv[++i], nullptr, 0));
             if (i + 1 < argc && argv[i + 1][0] != L'-') {
                 options.treeDepth = _wtoi(argv[++i]);
             }
         } else if (arg == L"--path" && i + 1 < argc) {
-            std::wstring chain = argv[++i];
-            size_t start = 0;
-            while (start <= chain.size()) {
-                size_t comma = chain.find(L',', start);
-                if (comma == std::wstring::npos) comma = chain.size();
-                std::wstring part = chain.substr(start, comma - start);
-                if (!part.empty()) options.path.push_back(Rbx::Utf8FromWide(part));
-                if (comma == chain.size()) break;
-                start = comma + 1;
-            }
+            options.path = SplitPath(argv[++i]);
         }
     }
     return options;
@@ -697,6 +710,8 @@ bool ExecutePayload(const Rbx::Memory& memory, const Rbx::ExecConfig& config,
          static_cast<unsigned long long>(outcome.targets.playerModule),
          static_cast<unsigned long long>(outcome.targets.navigation),
          static_cast<unsigned long long>(outcome.targets.playerListManager));
+    Line("module:  patching 0x%016llX (identity swap target)",
+         static_cast<unsigned long long>(outcome.targets.module));
 
     if (!outcome.ok) {
         Line("exec: %s", outcome.error.c_str());
@@ -901,6 +916,8 @@ int wmain(int argc, wchar_t** argv) {
         config.dataModel = ResolveDataModel(memory);
         config.pid = pid;
         config.trigger = !options.noTrigger;
+        config.closeWindow = options.closeWindow;
+        if (!options.targetPath.empty()) config.patchPath = options.targetPath;
         if (loaded) {
             if (auto value = store.Get(versionUtf8, "InstanceName"))
                 config.instances.name = static_cast<uintptr_t>(*value);

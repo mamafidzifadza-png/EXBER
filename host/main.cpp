@@ -410,7 +410,7 @@ void StartExecute(int reqId, const std::string& code) {
 
         PushOutput("ok", "Execute ok — bytecode " + std::to_string(outcome.rawSize) + " B (" +
                              std::to_string(outcome.packedSize) + " B packed) di module " +
-                             Rbx::Hex(outcome.targets.navigation));
+                             Rbx::Hex(outcome.targets.module));
         PushOutput("info", "Output script ada di console Roblox (F9).");
         Reply(reqId, true, pid, "");
     }).detach();

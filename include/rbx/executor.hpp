@@ -19,15 +19,22 @@ struct ExecConfig {
     ScriptLayout   scripts{};
     uintptr_t      thisOffset = 0x8;
     bool           trigger    = true;
-    DWORD          holdMs     = 12000; // patch window when no trigger is sent
+    bool           closeWindow = false; // WM_CLOSE instead of ESC
+    DWORD          holdMs     = 12000;  // patch window when no trigger is sent
+    // DataModel-rooted path of the module whose bytecode is replaced. A module
+    // the client has already required keeps its cached value, so the require we
+    // provoke would never read our buffer; a package under CorePackages._Index
+    // is loaded lazily and is therefore still "cold" when we write to it.
+    std::vector<std::string> patchPath;
 };
 
 struct ExecTargets {
     uintptr_t playerModule      = 0;
     uintptr_t navigation        = 0;
     uintptr_t playerListManager = 0;
+    uintptr_t module            = 0; // the module we actually patch
 
-    bool Complete() const { return navigation != 0 && playerListManager != 0; }
+    bool Complete() const { return module != 0 && playerListManager != 0; }
 };
 
 struct ExecOutcome {
