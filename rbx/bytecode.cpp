@@ -335,13 +335,17 @@ bool UnpackRsb1(std::string_view blob, std::string& out) {
 
     const auto* p = reinterpret_cast<const uint8_t*>(plain.data());
     const uint8_t* const end = p + plain.size();
-    if (end - p < 9 || ReadLe32(p) != 0xFD2FB528u) return false;
+    if (end - p < 13 || ReadLe32(p) != 0x31425352u) return false; // "RSB1"
+    const uint32_t declared = ReadLe32(p + 4);
+    p += 8;
+
+    if (ReadLe32(p) != 0xFD2FB528u) return false; // ZSTD frame magic
     p += 4;
 
     const uint8_t descriptor = *p++;
     if (descriptor != 0xA0) return false; // our own writer's framing only
-    const uint32_t declared = ReadLe32(p);
-    p += 4;
+    if (end - p < 4) return false;
+    p += 4; // content size, mirrored by the RSB1 header above
 
     while (p + 3 <= end) {
         const uint32_t header = static_cast<uint32_t>(p[0]) |

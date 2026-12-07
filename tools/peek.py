@@ -223,13 +223,15 @@ def main():
     ap.add_argument("--pid", type=int, required=True)
     ap.add_argument("--module", type=lambda s: int(s, 0))
     ap.add_argument("--read", nargs=2, type=lambda s: int(s, 0), metavar=("ADDR", "SIZE"))
+    ap.add_argument("--rsb1", nargs=2, type=lambda s: int(s, 0), metavar=("ADDR", "SIZE"),
+                    help="treat the buffer as an RSB1 container and validate it")
     ap.add_argument("--data-offset", type=lambda s: int(s, 0), default=0x18)
     ap.add_argument("--size-offset", type=lambda s: int(s, 0), default=0x28)
     ap.add_argument("--hashes", action="store_true",
                     help="compare the holder's first 16 bytes against candidate digests")
     args = ap.parse_args()
 
-    if args.module is None and args.read is None:
+    if args.module is None and args.read is None and args.rsb1 is None:
         ap.print_help()
         return 2
 
@@ -238,6 +240,31 @@ def main():
         if args.module is not None:
             return describe_module(proc, args.module, args.data_offset, args.size_offset,
                                    args.hashes)
+        if args.rsb1 is not None:
+            addr, size = args.rsb1
+            blob = proc.read(addr, size)
+            if blob is None:
+                print("read failed")
+                return 1
+
+            plain, key = unmask(blob)
+            if xxh32(plain) != key:
+                print(f"xxh32 MISMATCH (key 0x{key:08X}) - not our container layout")
+                dump(blob[:32], addr)
+                return 1
+
+            declared = struct.unpack_from("<I", plain, 4)[0]
+            print(f"xxh32 ok  key 0x{key:08X}  magic {plain[:4]!r}  declared {declared}")
+            try:
+                code = zstd.decompress(plain[8:])
+            except Exception as error:  # noqa: BLE001 - diagnosis tool
+                print(f"zstd FAILED: {error}")
+                dump(plain[8:56], addr + 8)
+                return 1
+
+            print(f"zstd ok   {len(code)} bytes, version {code[0]} types {code[1]}")
+            return 0
+
         addr, size = args.read
         blob = proc.read(addr, size)
         if blob is None:
