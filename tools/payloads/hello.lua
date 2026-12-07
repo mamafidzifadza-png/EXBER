@@ -1,20 +1,32 @@
 -- Minimal proof of external bytecode execution.
--- Injected into VRNavigation: runs once, prints to the developer console (F9).
+-- Injected into VRNavigation: runs once, reports to the console (F9) and tries
+-- to raise a Roblox notification so the result is visible without the console.
 
 script.Parent = nil
 
 coroutine.wrap(function()
-    print("[EXBER] external bytecode executed")
-    warn("[EXBER] external bytecode executed")
+    local marker = "[EXBER] external bytecode executed"
+    print(marker)
+    warn(marker)
 
-    local ok, players = pcall(function()
+    local okPlayer, players = pcall(function()
         return game:GetService("Players")
     end)
-    if ok then
-        print("[EXBER] Players service:", tostring(players))
+    if okPlayer then
         print("[EXBER] LocalPlayer:", tostring(players.LocalPlayer))
     else
-        warn("[EXBER] Players service lookup failed:", tostring(players))
+        warn("[EXBER] Players lookup failed:", tostring(players))
+    end
+
+    local okNotify = pcall(function()
+        game:GetService("StarterGui"):SetCore("SendNotification", {
+            Title = "EXBER",
+            Text = "External bytecode executed",
+            Duration = 8,
+        })
+    end)
+    if not okNotify then
+        print("[EXBER] notification unavailable (console only)")
     end
 end)()
 

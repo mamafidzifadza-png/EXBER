@@ -123,11 +123,11 @@ bool EncodeFunction(uint8_t* start, size_t size, std::string& error) {
         uint32_t word = 0;
         std::memcpy(&word, code + static_cast<size_t>(index) * 4, sizeof(word));
         const uint32_t opcode = word & 0xFF;
-        if (opcode >= Luau::LOP__COUNT) {
+        if (opcode >= LOP__COUNT) {
             error = "unknown opcode in instruction stream";
             return false;
         }
-        index += static_cast<uint32_t>(Luau::getOpLength(static_cast<Luau::LuauOpcode>(opcode)));
+        index += static_cast<uint32_t>(Luau::getOpLength(static_cast<LuauOpcode>(opcode)));
     }
     if (index != count) {
         error = "instruction stream does not end on a boundary";
@@ -138,7 +138,7 @@ bool EncodeFunction(uint8_t* start, size_t size, std::string& error) {
     for (uint32_t i = 0; i < count;) {
         uint8_t* slot = code + static_cast<size_t>(i) * 4;
         const uint8_t opcode = *slot;
-        i += static_cast<uint32_t>(Luau::getOpLength(static_cast<Luau::LuauOpcode>(opcode)));
+        i += static_cast<uint32_t>(Luau::getOpLength(static_cast<LuauOpcode>(opcode)));
         *slot = static_cast<uint8_t>(opcode * 227);
     }
 
@@ -200,7 +200,7 @@ bool EncodeOpcodes(std::string& bytecode, std::string& error) {
     }
 
     auto* data = reinterpret_cast<uint8_t*>(bytecode.data());
-    if (data[0] != Luau::LBC_VERSION_TARGET) {
+    if (data[0] != LBC_VERSION_TARGET) {
         error = "unexpected bytecode version " + std::to_string(data[0]);
         return false;
     }
