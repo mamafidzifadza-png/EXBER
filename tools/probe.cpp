@@ -719,6 +719,29 @@ std::string ReadTextFile(const std::string& path, std::string& error) {
     return text;
 }
 
+// A module only carries a bytecode holder once the client has actually loaded
+// it; the template under StarterPlayerScripts may still be untouched.
+bool HasBytecode(const Rbx::Memory& memory, uintptr_t module, const Rbx::ScriptLayout& layout) {
+    uintptr_t holder = 0;
+    return module != 0 && memory.Read(module + layout.embedded, holder) && holder != 0;
+}
+
+// Prefers the live copy under Players/<player>/PlayerScripts, falling back to
+// the StarterPlayerScripts template when no player is loaded yet.
+uintptr_t FindPlayerModule(const Rbx::Memory& memory, uintptr_t dataModel,
+                           const Rbx::ScriptLayout& layout) {
+    const uintptr_t players = FindChildByName(memory, dataModel, "Players");
+    for (uintptr_t player : ReadChildren(memory, players)) {
+        const uintptr_t scripts = FindChildByName(memory, player, "PlayerScripts");
+        const uintptr_t module = FindChildByName(memory, scripts, "PlayerModule");
+        if (HasBytecode(memory, module, layout)) return module;
+    }
+
+    const uintptr_t starterPlayer = FindChildByName(memory, dataModel, "StarterPlayer");
+    const uintptr_t scripts = FindChildByName(memory, starterPlayer, "StarterPlayerScripts");
+    return FindChildByName(memory, scripts, "PlayerModule");
+}
+
 // Replaces VRNavigation's bytecode, retargets PlayerListManager at it and sends
 // ESC so the player list module reloads. Everything is restored afterwards.
 bool ExecutePayload(const Rbx::Memory& memory, const Options& options,
@@ -738,9 +761,7 @@ bool ExecutePayload(const Rbx::Memory& memory, const Options& options,
         return false;
     }
 
-    uintptr_t starterPlayer = FindChildByName(memory, dataModel, "StarterPlayer");
-    uintptr_t scripts = starterPlayer ? FindChildByName(memory, starterPlayer, "StarterPlayerScripts") : 0;
-    uintptr_t playerModule = scripts ? FindChildByName(memory, scripts, "PlayerModule") : 0;
+    const uintptr_t playerModule = FindPlayerModule(memory, dataModel, layout);
     uintptr_t controlModule = playerModule ? FindChildByName(memory, playerModule, "ControlModule") : 0;
     uintptr_t navigation = controlModule ? FindChildByName(memory, controlModule, "VRNavigation") : 0;
 
@@ -750,13 +771,19 @@ bool ExecutePayload(const Rbx::Memory& memory, const Options& options,
     uintptr_t playerList = modules ? FindChildByName(memory, modules, "PlayerList") : 0;
     uintptr_t playerListManager = playerList ? FindChildByName(memory, playerList, "PlayerListManager") : 0;
 
-    Line("targets: VRNavigation 0x%016llX  PlayerListManager 0x%016llX",
+    Line("targets: PlayerModule 0x%016llX  VRNavigation 0x%016llX  PlayerListManager 0x%016llX",
+         static_cast<unsigned long long>(playerModule),
          static_cast<unsigned long long>(navigation),
          static_cast<unsigned long long>(playerListManager));
     if (navigation == 0 || playerListManager == 0) {
         Line("exec: target modules not found (are you in a game?)");
         return false;
     }
+    if (!HasBytecode(memory, navigation, layout)) {
+        Line("exec: VRNavigation has no bytecode holder yet (join a game and wait for it to load)");
+        return false;
+    }
+
 
     uintptr_t originalThis = 0;
     if (!memory.Read(playerListManager + thisOffset, originalThis)) {
