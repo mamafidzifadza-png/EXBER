@@ -361,25 +361,34 @@ bool UnpackRsb1(std::string_view blob, std::string& out) {
     return out.size() == declared;
 }
 
-CompiledBytecode CompileChunk(const std::string& source) {
-    CompiledBytecode result;
+bool CompileLuau(const std::string& source, std::string& bytecode, std::string& error) {
+    error.clear();
+    bytecode.clear();
 
     Luau::CompileOptions options;
     options.optimizationLevel = 1;
     options.debugLevel = 1;
 
-    std::string bytecode = Luau::compile(source, options);
+    bytecode = Luau::compile(source, options);
     if (bytecode.empty()) {
-        result.error = "compiler returned no output";
-        return result;
+        error = "compiler returned no output";
+        return false;
     }
     if (bytecode[0] == '\0') {
-        result.error = bytecode.substr(1);
-        if (result.error.empty()) result.error = "compile error";
-        return result;
+        error = bytecode.substr(1);
+        if (error.empty()) error = "compile error";
+        bytecode.clear();
+        return false;
     }
 
-    if (!EncodeOpcodes(bytecode, result.error)) return result;
+    return EncodeOpcodes(bytecode, error);
+}
+
+CompiledBytecode CompileChunk(const std::string& source) {
+    CompiledBytecode result;
+
+    std::string bytecode;
+    if (!CompileLuau(source, bytecode, result.error)) return result;
 
     result.rawSize = bytecode.size();
     result.payload = PackRsb1(bytecode);

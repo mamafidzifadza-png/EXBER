@@ -42,6 +42,7 @@ add_library(exber_core STATIC
     rbx/datamodel.cpp
     rbx/bytecode.cpp
     rbx/script.cpp
+    rbx/executor.cpp
 )
 target_include_directories(exber_core PUBLIC include)
 target_link_libraries(exber_core PUBLIC kernel32 psapi version Luau.Compiler)

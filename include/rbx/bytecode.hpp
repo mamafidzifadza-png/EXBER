@@ -15,6 +15,11 @@ struct CompiledBytecode {
     bool Ok() const { return error.empty() && !payload.empty(); }
 };
 
+// Compiles a chunk with the vendored Luau 749 compiler and applies Roblox's
+// opcode transform, leaving the Luau blob unpacked. Used by the self test to
+// dump a blob that tools/verify_encode.py can check independently.
+bool CompileLuau(const std::string& source, std::string& bytecode, std::string& error);
+
 // Compiles a chunk with the vendored Luau 749 compiler, applies Roblox's opcode
 // transform and wraps the result in the RSB1 container.
 CompiledBytecode CompileChunk(const std::string& source);

@@ -37,6 +37,7 @@
 
 #include "rbx/memory.hpp"
 #include "rbx/datamodel.hpp"
+#include "rbx/executor.hpp"
 #include "rbx/offsets.hpp"
 #include "rbx/process.hpp"
 
@@ -79,6 +80,7 @@ std::mutex              g_processMtx;
 std::unique_ptr<Rbx::Process> g_process;
 std::atomic<bool>       g_attached{ false };
 std::atomic<bool>       g_attaching{ false };
+std::atomic<bool>       g_executing{ false };
 std::atomic<DWORD>      g_robloxPid{ 0 };
 
 std::mutex              g_logMtx;
@@ -332,6 +334,9 @@ void StartAttach(int reqId) {
     }).detach();
 }
 
+// Runs the shared external pipeline: compile with Luau 749, encode the opcodes,
+// write the RSB1 payload into VRNavigation's holder, then let the client reload
+// that module through the player list trigger.
 void StartExecute(int reqId, const std::string& code) {
     if (!g_attached.load()) {
         Reply(reqId, false, 0, "Belum attach.");
@@ -341,12 +346,74 @@ void StartExecute(int reqId, const std::string& code) {
         Reply(reqId, false, 0, "Script kosong.");
         return;
     }
+    if (g_executing.exchange(true)) {
+        Reply(reqId, false, 0, "Execute sedang berjalan.");
+        return;
+    }
 
-    // Execution needs the corescript stage (offset resolution + bytecode write).
-    // Attach itself is already real, so report the missing stage plainly.
-    Reply(reqId, false, 0,
-          "Tahap eksekusi belum aktif: attach external sudah nyata, penulisan bytecode "
-          "ke corescript menyusul.");
+    const DWORD pid = g_robloxPid.load();
+    PushOutput("info", "Execute: compile bytecode Luau 749...");
+
+    std::thread([reqId, pid, code]() {
+        struct Release {
+            ~Release() { g_executing = false; }
+        } release;
+
+        // Held for the whole run so a detach cannot close the handle mid write.
+        std::lock_guard<std::mutex> lock(g_processMtx);
+        if (!g_process) {
+            Reply(reqId, false, 0, "Proses Roblox sudah dilepas.");
+            return;
+        }
+
+        Rbx::OffsetStore store;
+        store.Load(HostDirectory() / L"offsets.json");
+
+        std::wstring version = g_process->Version();
+        std::string  versionText = Rbx::Utf8FromWide(version);
+
+        Rbx::Memory memory(g_process->Handle());
+
+        Rbx::ExecConfig config;
+        config.pid       = pid;
+        config.instances = Rbx::LoadInstanceLayout(store, versionText);
+        config.trigger   = true;
+        if (auto value = store.Get(versionText, "ModuleScriptEmbedded"))
+            config.scripts.embedded = static_cast<uintptr_t>(*value);
+        if (auto value = store.Get(versionText, "BytecodeBuffer"))
+            config.scripts.data = static_cast<uintptr_t>(*value);
+        if (auto value = store.Get(versionText, "BytecodeSize"))
+            config.scripts.size = static_cast<uintptr_t>(*value);
+        if (auto value = store.Get(versionText, "ModuleScriptThis"))
+            config.thisOffset = static_cast<uintptr_t>(*value);
+
+        uintptr_t dataModelFromJob = 0x1F0;
+        if (auto value = store.Get(versionText, "DataModelFromJob"))
+            dataModelFromJob = static_cast<uintptr_t>(*value);
+
+        // Re-located on every execute: a server hop swaps the DataModel out.
+        Rbx::DataModelLocation dm =
+            Rbx::LocateDataModel(memory, config.instances, dataModelFromJob);
+        if (dm.address == 0) {
+            PushOutput("warn", "Execute: DataModel tidak ketemu — masih di halaman home?");
+            Reply(reqId, false, pid, "DataModel tidak ketemu. Join game dulu, lalu attach ulang.");
+            return;
+        }
+        config.dataModel = dm.address;
+
+        Rbx::ExecOutcome outcome = Rbx::ExecuteSource(memory, config, code);
+        if (!outcome.ok) {
+            PushOutput("error", "Execute gagal: " + outcome.error);
+            Reply(reqId, false, pid, outcome.error);
+            return;
+        }
+
+        PushOutput("ok", "Execute ok — bytecode " + std::to_string(outcome.rawSize) + " B (" +
+                             std::to_string(outcome.packedSize) + " B packed) di module " +
+                             Rbx::Hex(outcome.targets.navigation));
+        PushOutput("info", "Output script ada di console Roblox (F9).");
+        Reply(reqId, true, pid, "");
+    }).detach();
 }
 
 void DoDetach(int reqId) {

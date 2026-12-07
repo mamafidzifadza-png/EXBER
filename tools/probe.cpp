@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "rbx/bytecode.hpp"
+#include "rbx/executor.hpp"
 #include "rbx/memory.hpp"
 #include "rbx/offsets.hpp"
 #include "rbx/pattern.hpp"
@@ -63,6 +64,7 @@ struct Options {
     bool        exec = false;
     bool        noTrigger = false;
     std::string execPath;
+    std::string compileOnly;
 };
 
 Options ParseCommandLine(int argc, wchar_t** argv) {
@@ -101,6 +103,8 @@ Options ParseCommandLine(int argc, wchar_t** argv) {
             }
         } else if (arg == L"--no-trigger") {
             options.noTrigger = true;
+        } else if (arg == L"--compile-only" && i + 1 < argc) {
+            options.compileOnly = Rbx::Utf8FromWide(argv[++i]);
         } else if (arg == L"--tree" && i + 1 < argc) {
             options.treeOf = static_cast<uintptr_t>(_wcstoui64(argv[++i], nullptr, 0));
             if (i + 1 < argc && argv[i + 1][0] != L'-') {
@@ -671,43 +675,6 @@ void PrintPath(const Rbx::Memory& memory, const std::vector<std::string>& names)
 
 // ── Execution path ───────────────────────────────────────────────────────────
 
-HWND FindGameWindow(DWORD pid) {
-    struct Search {
-        DWORD pid;
-        HWND  window;
-    } search{pid, nullptr};
-
-    EnumWindows([](HWND window, LPARAM param) -> BOOL {
-        auto* state = reinterpret_cast<Search*>(param);
-
-        DWORD owner = 0;
-        GetWindowThreadProcessId(window, &owner);
-        if (owner != state->pid || !IsWindowVisible(window)) return TRUE;
-
-        RECT client{};
-        if (!GetClientRect(window, &client)) return TRUE;
-        if (client.right - client.left < 200 || client.bottom - client.top < 200) return TRUE;
-
-        state->window = window;
-        return FALSE;
-    }, reinterpret_cast<LPARAM>(&search));
-
-    return search.window;
-}
-
-void SendEscape(HWND window) {
-    HWND previous = GetForegroundWindow();
-    SetForegroundWindow(window);
-    Sleep(120);
-
-    const BYTE scan = static_cast<BYTE>(MapVirtualKeyW(VK_ESCAPE, 0));
-    keybd_event(VK_ESCAPE, scan, KEYEVENTF_SCANCODE, 0);
-    keybd_event(VK_ESCAPE, scan, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP, 0);
-
-    Sleep(120);
-    if (previous != nullptr && previous != window) SetForegroundWindow(previous);
-}
-
 std::string ReadTextFile(const std::string& path, std::string& error) {
     std::ifstream file(std::filesystem::path(path), std::ios::binary);
     if (!file.is_open()) {
@@ -719,126 +686,80 @@ std::string ReadTextFile(const std::string& path, std::string& error) {
     return text;
 }
 
-// A module only carries a bytecode holder once the client has actually loaded
-// it; the template under StarterPlayerScripts may still be untouched.
-bool HasBytecode(const Rbx::Memory& memory, uintptr_t module, const Rbx::ScriptLayout& layout) {
-    uintptr_t holder = 0;
-    return module != 0 && memory.Read(module + layout.embedded, holder) && holder != 0;
-}
-
-// Prefers the live copy under Players/<player>/PlayerScripts, falling back to
-// the StarterPlayerScripts template when no player is loaded yet.
-uintptr_t FindPlayerModule(const Rbx::Memory& memory, uintptr_t dataModel,
-                           const Rbx::ScriptLayout& layout) {
-    const uintptr_t players = FindChildByName(memory, dataModel, "Players");
-    for (uintptr_t player : ReadChildren(memory, players)) {
-        const uintptr_t scripts = FindChildByName(memory, player, "PlayerScripts");
-        const uintptr_t module = FindChildByName(memory, scripts, "PlayerModule");
-        if (HasBytecode(memory, module, layout)) return module;
-    }
-
-    const uintptr_t starterPlayer = FindChildByName(memory, dataModel, "StarterPlayer");
-    const uintptr_t scripts = FindChildByName(memory, starterPlayer, "StarterPlayerScripts");
-    return FindChildByName(memory, scripts, "PlayerModule");
-}
-
-// Replaces VRNavigation's bytecode, retargets PlayerListManager at it and sends
-// ESC so the player list module reloads. Everything is restored afterwards.
-bool ExecutePayload(const Rbx::Memory& memory, const Options& options,
-                    const Rbx::ScriptLayout& layout, uintptr_t thisOffset,
+// Runs the shared pipeline (compile, write, trigger, restore) and prints what
+// it reports. The core stays console free; decoding lives here.
+bool ExecutePayload(const Rbx::Memory& memory, const Rbx::ExecConfig& config,
                     const std::string& source) {
-    Rbx::CompiledBytecode compiled = Rbx::CompileChunk(source);
-    if (!compiled.Ok()) {
-        Line("compile: %s", compiled.error.c_str());
-        return false;
-    }
-    Line("compile: ok (raw %zu bytes, packed %zu bytes)", compiled.rawSize,
-         compiled.payload.size());
+    Rbx::ExecOutcome outcome = Rbx::ExecuteSource(memory, config, source);
 
-    const uintptr_t dataModel = ResolveDataModel(memory);
-    if (dataModel == 0) {
-        Line("exec: DataModel not resolved");
-        return false;
-    }
-
-    const uintptr_t playerModule = FindPlayerModule(memory, dataModel, layout);
-    uintptr_t controlModule = playerModule ? FindChildByName(memory, playerModule, "ControlModule") : 0;
-    uintptr_t navigation = controlModule ? FindChildByName(memory, controlModule, "VRNavigation") : 0;
-
-    uintptr_t coreGui = FindChildByName(memory, dataModel, "CoreGui");
-    uintptr_t robloxGui = coreGui ? FindChildByName(memory, coreGui, "RobloxGui") : 0;
-    uintptr_t modules = robloxGui ? FindChildByName(memory, robloxGui, "Modules") : 0;
-    uintptr_t playerList = modules ? FindChildByName(memory, modules, "PlayerList") : 0;
-    uintptr_t playerListManager = playerList ? FindChildByName(memory, playerList, "PlayerListManager") : 0;
-
+    Line("compile: raw %zu bytes, packed %zu bytes", outcome.rawSize, outcome.packedSize);
     Line("targets: PlayerModule 0x%016llX  VRNavigation 0x%016llX  PlayerListManager 0x%016llX",
-         static_cast<unsigned long long>(playerModule),
-         static_cast<unsigned long long>(navigation),
-         static_cast<unsigned long long>(playerListManager));
-    if (navigation == 0 || playerListManager == 0) {
-        Line("exec: target modules not found (are you in a game?)");
-        return false;
-    }
-    if (!HasBytecode(memory, navigation, layout)) {
-        Line("exec: VRNavigation has no bytecode holder yet (join a game and wait for it to load)");
+         static_cast<unsigned long long>(outcome.targets.playerModule),
+         static_cast<unsigned long long>(outcome.targets.navigation),
+         static_cast<unsigned long long>(outcome.targets.playerListManager));
+
+    if (!outcome.ok) {
+        Line("exec: %s", outcome.error.c_str());
         return false;
     }
 
-
-    uintptr_t originalThis = 0;
-    if (!memory.Read(playerListManager + thisOffset, originalThis)) {
-        Line("exec: cannot read PlayerListManager+0x8");
-        return false;
-    }
-
-    Rbx::ModuleBytecodeBackup backup;
-    std::string error;
-    if (!Rbx::ReplaceModuleBytecode(memory, navigation, layout, compiled.payload,
-                                    backup, error)) {
-        Line("exec: %s", error.c_str());
-        return false;
-    }
-    Line("bytecode: holder 0x%016llX data 0x%016llX -> 0x%016llX",
-         static_cast<unsigned long long>(backup.holder),
-         static_cast<unsigned long long>(backup.data),
-         static_cast<unsigned long long>(backup.remote));
-
-    if (!memory.Write(playerListManager + thisOffset, navigation)) {
-        Line("exec: cannot retarget PlayerListManager");
-        Rbx::RestoreModuleBytecode(memory, backup, error);
-        return false;
-    }
-
-    if (options.noTrigger) {
-        Line("trigger: skipped (--no-trigger); press ESC in the game yourself");
-    } else {
-        HWND window = FindGameWindow(options.pid);
-        if (window == nullptr) {
-            Line("trigger: game window not found");
-        } else {
-            Line("trigger: ESC -> 0x%016llX", static_cast<unsigned long long>(
-                                                reinterpret_cast<uintptr_t>(window)));
-            SendEscape(window);
-        }
-    }
-
-    Sleep(1500);
-    memory.Write(playerListManager + thisOffset, originalThis);
-    Sleep(400);
-
-    if (!Rbx::RestoreModuleBytecode(memory, backup, error)) {
-        Line("restore: %s", error.c_str());
-        return false;
-    }
-    Line("restore: done (open the developer console with F9 for the output)");
+    Line("bytecode: new buffer at 0x%016llX", static_cast<unsigned long long>(outcome.remote));
+    Line("trigger: %s", config.trigger ? "ESC sent" : "skipped (press ESC in the game)");
+    Line("restore: done (developer console: F9)");
     return true;
 }
 
 } // namespace
 
+// Compiles a payload without touching the client, so a CI build can be checked
+// offline with tools/verify_encode.py.
+int RunCompileOnly(const Options& options) {
+    std::string source = kDefaultPayload;
+    if (!options.execPath.empty()) {
+        std::string error;
+        source = ReadTextFile(options.execPath, error);
+        if (source.empty()) {
+            Line("compile: %s", error.c_str());
+            return 1;
+        }
+    }
+
+    std::string raw;
+    std::string error;
+    if (!Rbx::CompileLuau(source, raw, error)) {
+        Line("compile: %s", error.c_str());
+        return 1;
+    }
+    Line("compile: ok (%zu bytes)", raw.size());
+    Line("version: %u types: %u",
+         static_cast<unsigned>(static_cast<unsigned char>(raw[0])),
+         static_cast<unsigned>(static_cast<unsigned char>(raw[1])));
+
+    const std::string packed = Rbx::PackRsb1(raw);
+    Line("packed:  %zu bytes", packed.size());
+
+    std::string unpacked;
+    if (!Rbx::UnpackRsb1(packed, unpacked) || unpacked != raw) {
+        Line("container: round trip FAILED");
+        return 1;
+    }
+    Line("container: round trip ok");
+
+    std::ofstream out(std::filesystem::path(options.compileOnly), std::ios::binary);
+    if (!out.is_open()) {
+        Line("write: cannot open %s", options.compileOnly.c_str());
+        return 1;
+    }
+    out.write(raw.data(), static_cast<std::streamsize>(raw.size()));
+    Line("wrote: %s", options.compileOnly.c_str());
+    return 0;
+}
+
 int wmain(int argc, wchar_t** argv) {
     SetConsoleOutputCP(CP_UTF8);
     Options options = ParseCommandLine(argc, argv);
+
+    if (!options.compileOnly.empty()) return RunCompileOnly(options);
 
     Line("EXBER probe — external attach diagnostics");
     Line("elevated: %s", Rbx::IsElevated() ? "yes" : "no");
@@ -976,20 +897,35 @@ int wmain(int argc, wchar_t** argv) {
         Line("exec: %s",
              options.execPath.empty() ? "(built-in payload)" : options.execPath.c_str());
 
-        Rbx::ScriptLayout layout;
-        uintptr_t thisOffset = 0x8;
+        Rbx::ExecConfig config;
+        config.dataModel = ResolveDataModel(memory);
+        config.pid = pid;
+        config.trigger = !options.noTrigger;
         if (loaded) {
+            if (auto value = store.Get(versionUtf8, "InstanceName"))
+                config.instances.name = static_cast<uintptr_t>(*value);
+            if (auto value = store.Get(versionUtf8, "InstanceChildren"))
+                config.instances.children = static_cast<uintptr_t>(*value);
+            if (auto value = store.Get(versionUtf8, "InstanceParent"))
+                config.instances.parent = static_cast<uintptr_t>(*value);
+            if (auto value = store.Get(versionUtf8, "InstanceClassDescriptor"))
+                config.instances.classDescriptor = static_cast<uintptr_t>(*value);
             if (auto value = store.Get(versionUtf8, "ModuleScriptEmbedded"))
-                layout.embedded = static_cast<uintptr_t>(*value);
+                config.scripts.embedded = static_cast<uintptr_t>(*value);
             if (auto value = store.Get(versionUtf8, "BytecodeBuffer"))
-                layout.data = static_cast<uintptr_t>(*value);
+                config.scripts.data = static_cast<uintptr_t>(*value);
             if (auto value = store.Get(versionUtf8, "BytecodeSize"))
-                layout.size = static_cast<uintptr_t>(*value);
+                config.scripts.size = static_cast<uintptr_t>(*value);
             if (auto value = store.Get(versionUtf8, "ModuleScriptThis"))
-                thisOffset = static_cast<uintptr_t>(*value);
+                config.thisOffset = static_cast<uintptr_t>(*value);
         }
 
-        ExecutePayload(memory, options, layout, thisOffset, source);
+        if (config.dataModel == 0) {
+            Line("exec: DataModel not resolved (join a game, then retry)");
+            return 1;
+        }
+
+        if (!ExecutePayload(memory, config, source)) return 1;
     }
 
     if (!options.path.empty()) PrintPath(memory, options.path);
