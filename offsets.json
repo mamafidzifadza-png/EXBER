@@ -5,6 +5,10 @@
     "InstanceChildren": 112,
     "InstanceParent": 96,
     "InstanceClassDescriptor": 24,
-    "DataModelFromJob": 496
+    "DataModelFromJob": 496,
+    "ModuleScriptEmbedded": 288,
+    "BytecodeBuffer": 24,
+    "BytecodeSize": 40,
+    "ModuleScriptThis": 8
   }
 }

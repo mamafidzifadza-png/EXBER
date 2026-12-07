@@ -9,6 +9,24 @@ endif()
 
 add_compile_definitions(_WIN32_WINNT=0x0A00 WINVER=0x0A00 NOMINMAX)
 
+# ── Vendored Luau 749 compiler (MIT, source only) ────────────────────────────
+# Pinned to luau-lang/luau 5d0e79e ("Sync to upstream/release/749") so the
+# bytecode version matches the client. Added before our warning flags so the
+# upward tree builds with its own settings.
+set(LUAU_BUILD_CLI OFF CACHE BOOL "" FORCE)
+set(LUAU_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(LUAU_BUILD_WEB OFF CACHE BOOL "" FORCE)
+set(LUAU_WERROR OFF CACHE BOOL "" FORCE)
+add_subdirectory(vendor/luau EXCLUDE_FROM_ALL)
+
+# The upstream tree is written against C++17; keep it there instead of the
+# project-wide C++20.
+set_target_properties(
+    Luau.Common Luau.Ast Luau.Bytecode Luau.Compiler Luau.VM Luau.Inliner
+    Luau.Config Luau.Analysis Luau.CodeGen Luau.Require Luau.CLI.lib isocline
+    PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
+)
+
 if(MSVC)
     add_compile_options(/W4 /MP /Ox /GS- /EHsc /wd4100 /wd4201 /wd4996)
     enable_language(RC)
@@ -22,13 +40,15 @@ add_library(exber_core STATIC
     rbx/offsets.cpp
     rbx/instance.cpp
     rbx/datamodel.cpp
+    rbx/bytecode.cpp
+    rbx/script.cpp
 )
 target_include_directories(exber_core PUBLIC include)
-target_link_libraries(exber_core PUBLIC kernel32 psapi version)
+target_link_libraries(exber_core PUBLIC kernel32 psapi version Luau.Compiler)
 
 # ── Probe (attach diagnostics, console) ──────────────────────────────────────
 add_executable(exber_probe tools/probe.cpp)
-target_link_libraries(exber_probe PRIVATE exber_core)
+target_link_libraries(exber_probe PRIVATE exber_core user32)
 
 # ── Injector (legacy, kept for reference) ────────────────────────────────────
 add_executable(exber_injector

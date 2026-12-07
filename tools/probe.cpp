@@ -20,15 +20,27 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
+#include "rbx/bytecode.hpp"
 #include "rbx/memory.hpp"
 #include "rbx/offsets.hpp"
 #include "rbx/pattern.hpp"
 #include "rbx/process.hpp"
+#include "rbx/script.hpp"
 
 namespace {
+
+// Built-in probe payload: enough to prove bytecode reached the VM and ran.
+constexpr const char* kDefaultPayload =
+    "script.Parent = nil\n"
+    "coroutine.wrap(function()\n"
+    "    print(\"[EXBER] external bytecode executed\")\n"
+    "    warn(\"[EXBER] external bytecode executed\")\n"
+    "end)()\n"
+    "while task.wait(9e9) do task.wait(9e9) end\n";
 
 struct Options {
     DWORD       pid = 0;
@@ -48,6 +60,9 @@ struct Options {
     bool        resolve = false;
     bool        logSeed = false;
     bool        listModules = false;
+    bool        exec = false;
+    bool        noTrigger = false;
+    std::string execPath;
 };
 
 Options ParseCommandLine(int argc, wchar_t** argv) {
@@ -79,6 +94,13 @@ Options ParseCommandLine(int argc, wchar_t** argv) {
             options.fakeDataModelOf = static_cast<uintptr_t>(_wcstoui64(argv[++i], nullptr, 0));
         } else if (arg == L"--resolve") {
             options.resolve = true;
+        } else if (arg == L"--exec") {
+            options.exec = true;
+            if (i + 1 < argc && argv[i + 1][0] != L'-') {
+                options.execPath = Rbx::Utf8FromWide(argv[++i]);
+            }
+        } else if (arg == L"--no-trigger") {
+            options.noTrigger = true;
         } else if (arg == L"--tree" && i + 1 < argc) {
             options.treeOf = static_cast<uintptr_t>(_wcstoui64(argv[++i], nullptr, 0));
             if (i + 1 < argc && argv[i + 1][0] != L'-') {
@@ -647,6 +669,144 @@ void PrintPath(const Rbx::Memory& memory, const std::vector<std::string>& names)
     }
 }
 
+// ── Execution path ───────────────────────────────────────────────────────────
+
+HWND FindGameWindow(DWORD pid) {
+    struct Search {
+        DWORD pid;
+        HWND  window;
+    } search{pid, nullptr};
+
+    EnumWindows([](HWND window, LPARAM param) -> BOOL {
+        auto* state = reinterpret_cast<Search*>(param);
+
+        DWORD owner = 0;
+        GetWindowThreadProcessId(window, &owner);
+        if (owner != state->pid || !IsWindowVisible(window)) return TRUE;
+
+        RECT client{};
+        if (!GetClientRect(window, &client)) return TRUE;
+        if (client.right - client.left < 200 || client.bottom - client.top < 200) return TRUE;
+
+        state->window = window;
+        return FALSE;
+    }, reinterpret_cast<LPARAM>(&search));
+
+    return search.window;
+}
+
+void SendEscape(HWND window) {
+    HWND previous = GetForegroundWindow();
+    SetForegroundWindow(window);
+    Sleep(120);
+
+    const BYTE scan = static_cast<BYTE>(MapVirtualKeyW(VK_ESCAPE, 0));
+    keybd_event(VK_ESCAPE, scan, KEYEVENTF_SCANCODE, 0);
+    keybd_event(VK_ESCAPE, scan, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP, 0);
+
+    Sleep(120);
+    if (previous != nullptr && previous != window) SetForegroundWindow(previous);
+}
+
+std::string ReadTextFile(const std::string& path, std::string& error) {
+    std::ifstream file(std::filesystem::path(path), std::ios::binary);
+    if (!file.is_open()) {
+        error = "cannot open " + path;
+        return {};
+    }
+    std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    if (text.empty()) error = "payload file is empty";
+    return text;
+}
+
+// Replaces VRNavigation's bytecode, retargets PlayerListManager at it and sends
+// ESC so the player list module reloads. Everything is restored afterwards.
+bool ExecutePayload(const Rbx::Memory& memory, const Options& options,
+                    const Rbx::ScriptLayout& layout, uintptr_t thisOffset,
+                    const std::string& source) {
+    Rbx::CompiledBytecode compiled = Rbx::CompileChunk(source);
+    if (!compiled.Ok()) {
+        Line("compile: %s", compiled.error.c_str());
+        return false;
+    }
+    Line("compile: ok (raw %zu bytes, packed %zu bytes)", compiled.rawSize,
+         compiled.payload.size());
+
+    const uintptr_t dataModel = ResolveDataModel(memory);
+    if (dataModel == 0) {
+        Line("exec: DataModel not resolved");
+        return false;
+    }
+
+    uintptr_t starterPlayer = FindChildByName(memory, dataModel, "StarterPlayer");
+    uintptr_t scripts = starterPlayer ? FindChildByName(memory, starterPlayer, "StarterPlayerScripts") : 0;
+    uintptr_t playerModule = scripts ? FindChildByName(memory, scripts, "PlayerModule") : 0;
+    uintptr_t controlModule = playerModule ? FindChildByName(memory, playerModule, "ControlModule") : 0;
+    uintptr_t navigation = controlModule ? FindChildByName(memory, controlModule, "VRNavigation") : 0;
+
+    uintptr_t coreGui = FindChildByName(memory, dataModel, "CoreGui");
+    uintptr_t robloxGui = coreGui ? FindChildByName(memory, coreGui, "RobloxGui") : 0;
+    uintptr_t modules = robloxGui ? FindChildByName(memory, robloxGui, "Modules") : 0;
+    uintptr_t playerList = modules ? FindChildByName(memory, modules, "PlayerList") : 0;
+    uintptr_t playerListManager = playerList ? FindChildByName(memory, playerList, "PlayerListManager") : 0;
+
+    Line("targets: VRNavigation 0x%016llX  PlayerListManager 0x%016llX",
+         static_cast<unsigned long long>(navigation),
+         static_cast<unsigned long long>(playerListManager));
+    if (navigation == 0 || playerListManager == 0) {
+        Line("exec: target modules not found (are you in a game?)");
+        return false;
+    }
+
+    uintptr_t originalThis = 0;
+    if (!memory.Read(playerListManager + thisOffset, originalThis)) {
+        Line("exec: cannot read PlayerListManager+0x8");
+        return false;
+    }
+
+    Rbx::ModuleBytecodeBackup backup;
+    std::string error;
+    if (!Rbx::ReplaceModuleBytecode(memory, navigation, layout, compiled.payload,
+                                    backup, error)) {
+        Line("exec: %s", error.c_str());
+        return false;
+    }
+    Line("bytecode: holder 0x%016llX data 0x%016llX -> 0x%016llX",
+         static_cast<unsigned long long>(backup.holder),
+         static_cast<unsigned long long>(backup.data),
+         static_cast<unsigned long long>(backup.remote));
+
+    if (!memory.Write(playerListManager + thisOffset, navigation)) {
+        Line("exec: cannot retarget PlayerListManager");
+        Rbx::RestoreModuleBytecode(memory, backup, error);
+        return false;
+    }
+
+    if (options.noTrigger) {
+        Line("trigger: skipped (--no-trigger); press ESC in the game yourself");
+    } else {
+        HWND window = FindGameWindow(options.pid);
+        if (window == nullptr) {
+            Line("trigger: game window not found");
+        } else {
+            Line("trigger: ESC -> 0x%016llX", static_cast<unsigned long long>(
+                                                reinterpret_cast<uintptr_t>(window)));
+            SendEscape(window);
+        }
+    }
+
+    Sleep(1500);
+    memory.Write(playerListManager + thisOffset, originalThis);
+    Sleep(400);
+
+    if (!Rbx::RestoreModuleBytecode(memory, backup, error)) {
+        Line("restore: %s", error.c_str());
+        return false;
+    }
+    Line("restore: done (open the developer console with F9 for the output)");
+    return true;
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -665,6 +825,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (options.pid != 0) Line("process: PID %lu", pid);
     else                  Line("RobloxPlayerBeta.exe: PID %lu", pid);
+    options.pid = pid;
 
     Rbx::Process process;
     if (!process.AttachPid(pid)) {
@@ -773,6 +934,35 @@ int wmain(int argc, wchar_t** argv) {
         } else {
             Line("datamodel: not resolved");
         }
+    }
+
+    if (options.exec) {
+        std::string source = kDefaultPayload;
+        if (!options.execPath.empty()) {
+            std::string error;
+            source = ReadTextFile(options.execPath, error);
+            if (source.empty()) {
+                Line("exec: %s", error.c_str());
+                return 1;
+            }
+        }
+        Line("exec: %s",
+             options.execPath.empty() ? "(built-in payload)" : options.execPath.c_str());
+
+        Rbx::ScriptLayout layout;
+        uintptr_t thisOffset = 0x8;
+        if (loaded) {
+            if (auto value = store.Get(versionUtf8, "ModuleScriptEmbedded"))
+                layout.embedded = static_cast<uintptr_t>(*value);
+            if (auto value = store.Get(versionUtf8, "BytecodeBuffer"))
+                layout.data = static_cast<uintptr_t>(*value);
+            if (auto value = store.Get(versionUtf8, "BytecodeSize"))
+                layout.size = static_cast<uintptr_t>(*value);
+            if (auto value = store.Get(versionUtf8, "ModuleScriptThis"))
+                thisOffset = static_cast<uintptr_t>(*value);
+        }
+
+        ExecutePayload(memory, options, layout, thisOffset, source);
     }
 
     if (!options.path.empty()) PrintPath(memory, options.path);
