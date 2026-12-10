@@ -213,6 +213,64 @@ Result SendPipe(const Config& config, const std::string& payload) {
     return result;
 }
 
+struct HttpTarget {
+    std::wstring  host;
+    std::wstring  path;
+    INTERNET_PORT port = 0;
+    bool          secure = false;
+};
+
+// WinHttpCrackUrl's component struct differs between SDK versions (lpsz/lwsz
+// members), so the URL is split by hand instead.
+bool ParseHttpUrl(const std::wstring& url, HttpTarget& out) {
+    std::wstring rest = url;
+    if (rest.rfind(L"https://", 0) == 0) {
+        out.secure = true;
+        rest.erase(0, 8);
+    } else if (rest.rfind(L"http://", 0) == 0) {
+        rest.erase(0, 7);
+    } else {
+        return false;
+    }
+
+    const size_t slash = rest.find(L'/');
+    std::wstring authority = rest.substr(0, slash);
+    out.path = (slash == std::wstring::npos) ? L"/" : rest.substr(slash);
+    if (authority.empty()) return false;
+
+    std::wstring portText;
+    if (authority.front() == L'[') {
+        const size_t close = authority.find(L']');
+        if (close == std::wstring::npos) return false;
+        out.host = authority.substr(1, close - 1);
+        const std::wstring tail = authority.substr(close + 1);
+        if (!tail.empty()) {
+            if (tail.front() != L':') return false;
+            portText = tail.substr(1);
+        }
+    } else {
+        const size_t colon = authority.rfind(L':');
+        if (colon != std::wstring::npos) {
+            out.host = authority.substr(0, colon);
+            portText = authority.substr(colon + 1);
+        } else {
+            out.host = authority;
+        }
+    }
+    if (out.host.empty()) return false;
+
+    if (portText.empty()) {
+        out.port = static_cast<INTERNET_PORT>(out.secure ? 443 : 80);
+        return true;
+    }
+
+    wchar_t* end = nullptr;
+    const unsigned long value = std::wcstoul(portText.c_str(), &end, 10);
+    if (!end || *end != L'\0' || value == 0 || value > 65535) return false;
+    out.port = static_cast<INTERNET_PORT>(value);
+    return true;
+}
+
 Result SendHttp(const Config& config, const std::string& url, const std::string& body) {
     Result result;
 
@@ -231,32 +289,21 @@ Result SendHttp(const Config& config, const std::string& url, const std::string&
     const int timeout = config.timeoutMs > 0 ? config.timeoutMs : 5000;
     WinHttpSetTimeouts(session, timeout, timeout, timeout, timeout);
 
-    URL_COMPONENTS parts{};
-    parts.dwStructSize = sizeof(parts);
-
-    wchar_t host[256] = {};
-    wchar_t path[2048] = {};
-    parts.lwszHostName = host;
-    parts.dwHostNameLength = static_cast<DWORD>(std::size(host));
-    parts.lwszUrlPath = path;
-    parts.dwUrlPathLength = static_cast<DWORD>(std::size(path));
-
-    if (!WinHttpCrackUrl(wideUrl.c_str(), 0, 0, &parts)) {
+    HttpTarget target;
+    if (!ParseHttpUrl(wideUrl, target)) {
         result.error = "URL tidak valid: " + url;
         WinHttpCloseHandle(session);
         return result;
     }
 
-    HINTERNET connect = WinHttpConnect(session, host, parts.nPort, 0);
+    HINTERNET connect = WinHttpConnect(session, target.host.c_str(), target.port, 0);
     HINTERNET request = connect ? WinHttpOpenRequest(
-                                      connect, wideMethod.c_str(), path, nullptr,
+                                      connect, wideMethod.c_str(), target.path.c_str(), nullptr,
                                       WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                      parts.nScheme == INTERNET_SCHEME_HTTPS
-                                          ? WINHTTP_FLAG_SECURE
-                                          : 0)
+                                      target.secure ? WINHTTP_FLAG_SECURE : 0)
                                 : nullptr;
     if (!connect || !request) {
-        result.error = "Tidak bisa membuka koneksi ke " + Rbx::Utf8FromWide(host);
+        result.error = "Tidak bisa membuka koneksi ke " + Rbx::Utf8FromWide(target.host);
         if (request) WinHttpCloseHandle(request);
         if (connect) WinHttpCloseHandle(connect);
         WinHttpCloseHandle(session);
