@@ -117,14 +117,18 @@ Named pipe — engine yang membaca source mentah atau Base64 dari pipe:
 }
 ```
 
-Folder — untuk executor yang mengeksekusi file di folder autoexec:
+Folder — untuk executor yang mengeksekusi file di folder autoexec. Path relatif
+dihitung dari folder `exber_host.exe`, subfolder dibuat otomatis:
 
 ```json
 {
   "type": "folder",
-  "path": "C:\\Path\\Ke\\Autoexec"
+  "folder": "queue"
 }
 ```
+
+Tiap execute menulis satu file `exber_YYYYMMDD_HHMMSS_mmm.lua` berisi source
+script, jadi engine tinggal memantau folder itu.
 
 Placeholder yang diganti sebelum dikirim: `{code}` (source script), `{pid}`
 (PID Roblox), `{name}` (nama chunk). Kalau `content_type` mengandung `json`,

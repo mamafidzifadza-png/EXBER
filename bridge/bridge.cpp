@@ -372,6 +372,11 @@ Result SendFolder(const Config& config, const std::string& payload) {
     }
 
     std::filesystem::path dir = Rbx::WideFromUtf8(config.folder);
+    if (dir.is_relative()) {
+        wchar_t module[MAX_PATH] = {};
+        if (GetModuleFileNameW(nullptr, module, static_cast<DWORD>(std::size(module))))
+            dir = std::filesystem::path(module).parent_path() / dir;
+    }
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
 
