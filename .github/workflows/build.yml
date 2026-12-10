@@ -27,7 +27,6 @@ jobs:
           path: |
             build/**/exber_host.exe
             build/**/exber_probe.exe
-            build/**/exber_hookinject.exe
             build/**/exber_injector.exe
             build/**/exber_payload.dll
             build/**/ui.html

@@ -51,10 +51,6 @@ target_link_libraries(exber_core PUBLIC kernel32 psapi version Luau.Compiler)
 add_executable(exber_probe tools/probe.cpp)
 target_link_libraries(exber_probe PRIVATE exber_core user32)
 
-# ── Hook injector (maps this exe into the client, loads ../Roblox.dll) ───────
-add_executable(exber_hookinject tools/hookinject/injector.cpp)
-target_link_libraries(exber_hookinject PRIVATE kernel32 user32)
-
 # ── Injector (legacy, kept for reference) ────────────────────────────────────
 add_executable(exber_injector
     injector/main.cpp
@@ -168,7 +164,7 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/assets")
     )
 endif()
 
-set_target_properties(exber_injector exber_payload exber_host exber_probe exber_hookinject PROPERTIES
+set_target_properties(exber_injector exber_payload exber_host exber_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/build"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/build"
 )
