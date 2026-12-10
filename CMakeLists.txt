@@ -51,6 +51,10 @@ target_link_libraries(exber_core PUBLIC kernel32 psapi version Luau.Compiler)
 add_executable(exber_probe tools/probe.cpp)
 target_link_libraries(exber_probe PRIVATE exber_core user32)
 
+# ── Hook injector (maps this exe into the client, loads ../Roblox.dll) ───────
+add_executable(exber_hookinject tools/hookinject/injector.cpp)
+target_link_libraries(exber_hookinject PRIVATE kernel32 user32)
+
 # ── Injector (legacy, kept for reference) ────────────────────────────────────
 add_executable(exber_injector
     injector/main.cpp
@@ -108,6 +112,7 @@ endif()
 add_executable(exber_host WIN32
     host/main.cpp
     host/exber.rc
+    bridge/bridge.cpp
 )
 target_include_directories(exber_host PRIVATE
     include
@@ -116,7 +121,7 @@ target_include_directories(exber_host PRIVATE
 target_link_libraries(exber_host PRIVATE
     exber_core
     "${WEBVIEW2_DIR}/build/native/x64/WebView2LoaderStatic.lib"
-    kernel32 user32 advapi32 psapi ntdll shell32 shlwapi ole32 oleaut32 version dwmapi
+    kernel32 user32 advapi32 psapi ntdll shell32 shlwapi ole32 oleaut32 version dwmapi winhttp
 )
 
 if(EXISTS "${CMAKE_SOURCE_DIR}/offsets.json")
@@ -131,6 +136,15 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/offsets.json")
             "${CMAKE_SOURCE_DIR}/offsets.json"
             "$<TARGET_FILE_DIR:exber_probe>/offsets.json"
         COMMENT "Copying offsets.json into probe output folder"
+    )
+endif()
+
+if(EXISTS "${CMAKE_SOURCE_DIR}/bridge.example.json")
+    add_custom_command(TARGET exber_host POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy
+            "${CMAKE_SOURCE_DIR}/bridge.example.json"
+            "$<TARGET_FILE_DIR:exber_host>/bridge.example.json"
+        COMMENT "Copying bridge.example.json into host output folder"
     )
 endif()
 
@@ -154,7 +168,7 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/assets")
     )
 endif()
 
-set_target_properties(exber_injector exber_payload exber_host exber_probe PROPERTIES
+set_target_properties(exber_injector exber_payload exber_host exber_probe exber_hookinject PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/build"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/build"
 )

@@ -1,0 +1,9 @@
+{
+  "_comment": "Copy to bridge.json next to exber_host.exe and edit. type: http | pipe | folder | none. Placeholders usable in url and body: {code} {pid} {name}. See README for pipe and folder examples.",
+  "type": "http",
+  "url": "http://127.0.0.1:19283/loadstring?n=EXBER&pid={pid}&cn=EXBER",
+  "method": "POST",
+  "body": "{code}",
+  "content_type": "text/plain",
+  "timeout_ms": 5000
+}

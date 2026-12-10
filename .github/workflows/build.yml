@@ -25,11 +25,13 @@ jobs:
         with:
           name: EXBER-build
           path: |
-            build/Release/exber_host.exe
-            build/Release/exber_probe.exe
-            build/Release/exber_injector.exe
-            build/Release/exber_payload.dll
-            build/Release/ui.html
-            build/Release/offsets.json
-            build/Release/assets/logo.png
+            build/**/exber_host.exe
+            build/**/exber_probe.exe
+            build/**/exber_hookinject.exe
+            build/**/exber_injector.exe
+            build/**/exber_payload.dll
+            build/**/ui.html
+            build/**/offsets.json
+            build/**/bridge.example.json
+            build/**/assets/**
           retention-days: 30

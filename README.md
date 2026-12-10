@@ -1,12 +1,14 @@
 # EXBER — External Roblox Executor
 
-Executor Roblox dengan pendekatan **external**: tidak ada DLL, tidak ada remote
-thread, dan tidak ada kode yang dijalankan di dalam proses Roblox. Semua akses
-dilakukan dari proses EXBER sendiri lewat `ReadProcessMemory` / `WriteProcessMemory`
-(atau `Nt*` equivalent).
+Executor Roblox front-end: UI native (Win32 + WebView2) yang mengirim script ke
+engine yang sudah jalan di dalam Roblox lewat `bridge.json` (HTTP, named pipe,
+atau folder autoexec). EXBER sendiri tidak menyuntik apa pun ke client.
 
-Pendekatan ini setara level 3–4 (thread identity CoreScript), bukan level 8.
-Trade-off-nya: tidak bisa menembus Hyperion, tapi juga tidak perlu menembusnya.
+Untuk client 0.750, semua jalur injection klasik sudah tertutup: Hyperion/Byfron
+menolak `CreateRemoteThread` dengan `STATUS_INVALID_THREAD`, `SetWindowsHookEx`
+tidak pernah memetakan DLL-nya, dan `LoadLibraryW` / `LdrLoadDll` di dalam proses
+mengembalikan sukses tapi tanpa module. Karena itu eksekusi diserahkan ke engine
+yang sudah ada, bukan dibawa sendiri oleh EXBER.
 
 ## Arsitektur
 
@@ -14,10 +16,11 @@ Trade-off-nya: tidak bisa menembus Hyperion, tapi juga tidak perlu menembusnya.
 exber_host.exe (Win32 + WebView2)
    │  window.exber  ←→  bridge JS
    │
-   ├── rbx::Process   cari + buka RobloxPlayerBeta.exe
-   ├── rbx::Memory    read/write/alloc/protect ke proses target
-   ├── rbx::Scanner   AOB scan di image Roblox
-   └── rbx::OffsetStore  offsets.json per versi Roblox
+   ├── bridge::Execute  kirim source ke engine lewat bridge.json
+   ├── rbx::Process     cari + buka RobloxPlayerBeta.exe
+   ├── rbx::Memory      read/write/alloc/protect ke proses target
+   ├── rbx::Scanner     AOB scan di image Roblox
+   └── rbx::OffsetStore offsets.json per versi Roblox
 
 exber_probe.exe  diagnosa attach dari console (tanpa UI)
 ```
@@ -83,6 +86,50 @@ exber_probe.exe --pid 1234
 
 Probe keluar dengan kode 0 kalau attach dan pembacaan image berhasil.
 
+## Bridge eksekusi (`bridge.json`)
+
+Taruh `bridge.json` di folder yang sama dengan `exber_host.exe` (contoh siap
+pakai: `bridge.example.json`). Kalau file itu tidak ada, host jatuh ke pipeline
+bytecode eksternal yang butuh offsets sesuai versi client.
+
+HTTP — cocok untuk executor yang mengekspos API lokal (default: gaya Xeno,
+`POST /loadstring`):
+
+```json
+{
+  "type": "http",
+  "url": "http://127.0.0.1:19283/loadstring?n=EXBER&pid={pid}&cn=EXBER",
+  "method": "POST",
+  "body": "{code}",
+  "content_type": "text/plain",
+  "timeout_ms": 5000
+}
+```
+
+Named pipe — engine yang membaca source mentah atau Base64 dari pipe:
+
+```json
+{
+  "type": "pipe",
+  "pipe": "\\\\.\\pipe\\nama-pipe-engine",
+  "encoding": "base64",
+  "timeout_ms": 5000
+}
+```
+
+Folder — untuk executor yang mengeksekusi file di folder autoexec:
+
+```json
+{
+  "type": "folder",
+  "path": "C:\\Path\\Ke\\Autoexec"
+}
+```
+
+Placeholder yang diganti sebelum dikirim: `{code}` (source script), `{pid}`
+(PID Roblox), `{name}` (nama chunk). Kalau `content_type` mengandung `json`,
+`{code}` otomatis di-escape sebagai string JSON.
+
 ## offsets.json
 
 Offset berubah setiap build Roblox, jadi disimpan sebagai data:
@@ -112,9 +159,10 @@ tertutup mendadak, file itu yang terakhir ditulis.
 - [x] Attach external (proses, module, versi, akses baca)
 - [x] Pattern scanner + offset store
 - [x] UI host: satu titlebar, window persegi, status di action bar
+- [x] Bridge eksekusi: HTTP / named pipe / folder (`bridge.json`)
 - [ ] Resolusi `DataModel` → `ScriptContext` → `RobloxGui.Modules.Locales.en-us`
 - [ ] Tulis bytecode client ke ModuleScript
-- [ ] HTTP loopback untuk execute + output
+- [ ] Streaming output engine → console UI
 - [ ] Implementasi API Lua (getgenv, hookfunction, request, file I/O)
 
 ## Jalur lama (frozen)

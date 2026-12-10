@@ -35,6 +35,7 @@
 #include <string>
 #include <thread>
 
+#include "bridge/bridge.hpp"
 #include "rbx/memory.hpp"
 #include "rbx/datamodel.hpp"
 #include "rbx/executor.hpp"
@@ -82,6 +83,10 @@ std::atomic<bool>       g_attached{ false };
 std::atomic<bool>       g_attaching{ false };
 std::atomic<bool>       g_executing{ false };
 std::atomic<DWORD>      g_robloxPid{ 0 };
+
+std::mutex              g_bridgeMtx;
+Exber::Bridge::Config   g_bridge;
+std::atomic<bool>       g_hasBridge{ false };
 
 std::mutex              g_logMtx;
 std::ofstream           g_log;
@@ -322,6 +327,30 @@ void StartAttach(int reqId) {
             g_process = std::move(process);
         }
 
+        // The execution bridge is optional: without bridge.json the host keeps
+        // its own external pipeline, with one it just forwards the source text.
+        {
+            Exber::Bridge::Config bridge;
+            const bool loaded = Exber::Bridge::LoadConfig(HostDirectory() / L"bridge.json", bridge);
+
+            std::lock_guard<std::mutex> lock(g_bridgeMtx);
+            g_bridge    = bridge;
+            g_hasBridge = loaded;
+        }
+
+        if (g_hasBridge.load()) {
+            std::lock_guard<std::mutex> lock(g_bridgeMtx);
+            if (g_bridge.kind == Exber::Bridge::Kind::None) {
+                PushOutput("warn", "bridge.json ada tapi type-nya \"none\" — execute dilewati.");
+            } else {
+                PushOutput("ok", "Bridge aktif: " + Exber::Bridge::Describe(g_bridge));
+            }
+        } else {
+            PushOutput("warn",
+                       "bridge.json tidak ditemukan — execute akan pakai pipeline bytecode "
+                       "eksternal yang butuh offsets 0.750.");
+        }
+
         g_robloxPid = pid;
         g_attached  = true;
         g_attaching = false;
@@ -352,6 +381,40 @@ void StartExecute(int reqId, const std::string& code) {
     }
 
     const DWORD pid = g_robloxPid.load();
+
+    // Preferred path: hand the source to the engine that already runs inside
+    // Roblox. Nothing is written into the client from here.
+    Exber::Bridge::Config bridge;
+    bool useBridge = false;
+    {
+        std::lock_guard<std::mutex> lock(g_bridgeMtx);
+        if (g_hasBridge.load() && g_bridge.kind != Exber::Bridge::Kind::None) {
+            bridge    = g_bridge;
+            useBridge = true;
+        }
+    }
+
+    if (useBridge) {
+        PushOutput("info", "Execute: kirim lewat " + Exber::Bridge::Describe(bridge) + "...");
+        std::thread([reqId, pid, code, bridge]() {
+            struct Release {
+                ~Release() { g_executing = false; }
+            } release;
+
+            Exber::Bridge::Result result =
+                Exber::Bridge::Execute(bridge, code, pid, "exber");
+            if (!result.ok) {
+                PushOutput("error", "Bridge gagal: " + result.error);
+                Reply(reqId, false, pid, result.error);
+                return;
+            }
+
+            PushOutput("ok", "Execute terkirim — " + result.detail);
+            Reply(reqId, true, pid, "");
+        }).detach();
+        return;
+    }
+
     PushOutput("info", "Execute: compile bytecode Luau 749...");
 
     std::thread([reqId, pid, code]() {
